@@ -25,6 +25,8 @@ struct MailGentSettingsView: View {
     @AppStorage(MailGentPreferences.proposeSendEditExperimentalKey) private var proposeSendEditExperimental = false
     @AppStorage(MailGentPreferences.secretConstantsEnabledKey) private var secretConstantsEnabled = false
     @AppStorage(MailGentPreferences.logAwaitProposeSendSoftWaitsKey) private var logAwaitProposeSendSoftWaits = false
+    @AppStorage(MailGentPreferences.fetchMailWhenStaleKey) private var fetchMailWhenStale = false
+    @AppStorage(MailGentPreferences.openMailIfNotRunningKey) private var openMailIfNotRunning = false
     @State private var confirmClearAll = false
     @State private var confirmClear24h = false
     @State private var vaultRootPath: String = PersonalVaultBookmark.displayPath() ?? ""
@@ -155,6 +157,28 @@ struct MailGentSettingsView: View {
         "Off by default. When on, a paired agent may call MCP propose_send; you confirm Send, Open in Mail, or Cancel before Apple Mail is touched. The agent waits via await_propose_send — MailGent never auto-sends."
     }
 
+    private var mailSyncSettingsRows: some View {
+        Group {
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Ask Apple Mail to fetch when mail looks stale", isOn: $fetchMailWhenStale)
+                Text(
+                    "Off by default. When on, Control Center / menu Update and MCP update ask Apple Mail to fetch if the newest indexed message is older than 15 minutes (or missing). Needs Automation permission for Mail. Failures still continue the index update."
+                )
+                .foregroundStyle(.secondary)
+                .font(.callout)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Open Mail if it isn’t running", isOn: $openMailIfNotRunning)
+                    .disabled(!fetchMailWhenStale)
+                Text(
+                    "Off by default. When on, MailGent opens Mail in the background without bringing it forward before asking it to fetch."
+                )
+                .foregroundStyle(.secondary)
+                .font(.callout)
+            }
+        }
+    }
+
     private var logSoftWaitPollsRow: some View {
         VStack(alignment: .leading, spacing: 4) {
             Toggle("Log soft-wait polls", isOn: $logAwaitProposeSendSoftWaits)
@@ -260,6 +284,9 @@ struct MailGentSettingsView: View {
                 Text("Default 8788. Avoid 8787 — reserved for Cursor OAuth callbacks.")
                     .foregroundStyle(.secondary)
                     .font(.callout)
+            }
+            Section("Mail sync") {
+                mailSyncSettingsRows
             }
             Section("Access log") {
                 LabeledContent("Full log") {

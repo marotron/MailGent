@@ -34,6 +34,10 @@ enum MailGentPreferences {
     static let secretConstantsEnabledKey = "secretConstantsEnabled"
     /// When on, soft `await_propose_send` `awaiting_user` polls appear in Access log (default off).
     static let logAwaitProposeSendSoftWaitsKey = "logAwaitProposeSendSoftWaits"
+    /// When on, Update / MCP `update` asks Apple Mail to fetch if the newest indexed message looks stale.
+    static let fetchMailWhenStaleKey = "fetchMailWhenStale"
+    /// When on (and fetch-when-stale is on), open Mail in the background if it is not running.
+    static let openMailIfNotRunningKey = "openMailIfNotRunning"
 
     static let defaultLoopbackPort: UInt16 = 8788
     /// Default TTL when the cache is first enabled in Settings (1 hour).
@@ -119,6 +123,14 @@ enum MailGentPreferences {
 
     static var logAwaitProposeSendSoftWaits: Bool {
         UserDefaults.standard.bool(forKey: logAwaitProposeSendSoftWaitsKey)
+    }
+
+    static var fetchMailWhenStale: Bool {
+        UserDefaults.standard.bool(forKey: fetchMailWhenStaleKey)
+    }
+
+    static var openMailIfNotRunning: Bool {
+        UserDefaults.standard.bool(forKey: openMailIfNotRunningKey)
     }
 
     static var revealAccountsWithNoPlacements: Bool {

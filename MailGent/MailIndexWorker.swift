@@ -200,6 +200,13 @@ actor MailIndexWorker {
         )
     }
 
+    func freshness() async throws -> IndexFreshness {
+        guard let index else {
+            throw MailIndexWorkerError.notReady
+        }
+        return try index.freshness()
+    }
+
     func reset() {
         index = nil
         api = nil
