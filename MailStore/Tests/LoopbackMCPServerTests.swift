@@ -161,6 +161,61 @@ struct LoopbackMCPServerTests {
         #expect((payload["indexedCount"] as? NSNumber)?.intValue == 1)
         #expect(payload["lastIngestAt"] is String)
         #expect(payload["state"] as? String == "ready")
+        let accounts = try #require(payload["accounts"] as? [[String: Any]])
+        #expect(accounts.count == 1)
+        #expect(accounts[0]["accountID"] as? String == env.accountID)
+        #expect(accounts[0]["newestMessageDate"] as? String == "Mon, 1 Jan 2024 00:00:00 +0000")
+        #expect((accounts[0]["indexedCount"] as? NSNumber)?.intValue == 1)
+    }
+
+    @Test func statusReturnsPerAccountFreshnessForGrantedAccountsOnly() async throws {
+        let env = try MultiAccountLoopbackFixture()
+        defer { env.remove() }
+
+        let both = await env.server.handle(
+            LoopbackMCPRequest(
+                method: "POST",
+                path: "/mcp",
+                headers: ["Authorization": "Bearer \(env.credential)"],
+                body: Self.toolCallJSON(name: "status", arguments: [:])
+            )
+        )
+        #expect(both.status == 200)
+        let bothPayload = try Self.toolPayload(both.body)
+        #expect(bothPayload["newestMessageDate"] as? String == "Wed, 3 Jan 2024 00:00:00 +0000")
+        let bothAccounts = try #require(bothPayload["accounts"] as? [[String: Any]])
+        #expect(bothAccounts.count == 2)
+        #expect(bothAccounts.map { $0["accountID"] as? String } == [env.accountA, env.accountB])
+        #expect(bothAccounts[0]["newestMessageDate"] as? String == "Mon, 1 Jan 2024 00:00:00 +0000")
+        #expect(bothAccounts[1]["newestMessageDate"] as? String == "Wed, 3 Jan 2024 00:00:00 +0000")
+
+        let tools = await env.server.handle(
+            LoopbackMCPRequest(
+                method: "POST",
+                path: "/mcp",
+                headers: ["Authorization": "Bearer \(env.credential)"],
+                body: Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.utf8)
+            )
+        )
+        #expect(tools.body.contains("accounts[{accountID, newestMessageDate, indexedCount}]"))
+
+        let restricted = try MultiAccountLoopbackFixture(grantAccountIDs: [env.accountA])
+        defer { restricted.remove() }
+        let one = await restricted.server.handle(
+            LoopbackMCPRequest(
+                method: "POST",
+                path: "/mcp",
+                headers: ["Authorization": "Bearer \(restricted.credential)"],
+                body: Self.toolCallJSON(name: "status", arguments: [:])
+            )
+        )
+        let onePayload = try Self.toolPayload(one.body)
+        let oneAccounts = try #require(onePayload["accounts"] as? [[String: Any]])
+        #expect(oneAccounts.count == 1)
+        #expect(oneAccounts[0]["accountID"] as? String == restricted.accountA)
+        #expect(oneAccounts[0]["newestMessageDate"] as? String == "Mon, 1 Jan 2024 00:00:00 +0000")
+        // Global newest stays index-wide (pre-existing); per-account rows are grant-filtered.
+        #expect(onePayload["newestMessageDate"] as? String == "Wed, 3 Jan 2024 00:00:00 +0000")
     }
 
     @Test func indexingSearchReturns503WithProgress() async throws {
@@ -2651,7 +2706,7 @@ private func intValue(_ any: Any?) -> Int? {
     }
 }
 
-/// Two granted accounts so MCP list/search can prove account scoping.
+/// Two accounts so MCP list/search/status can prove account scoping and freshness.
 private struct MultiAccountLoopbackFixture {
     let root: FixtureTree
     let db: URL
@@ -2661,7 +2716,7 @@ private struct MultiAccountLoopbackFixture {
     let audit: AuditLog
     let server: LoopbackMCPServer
 
-    init() throws {
+    init(grantAccountIDs: [String]? = nil) throws {
         root = try FixtureTree()
         try root.writeEmlx(
             named: "1.emlx",
@@ -2705,8 +2760,10 @@ private struct MultiAccountLoopbackFixture {
             credential: credential
         )
         let grants = GrantGate()
-        try grants.allow(agentID: agent.id, accountID: accountA)
-        try grants.allow(agentID: agent.id, accountID: accountB)
+        let allowed = grantAccountIDs ?? [accountA, accountB]
+        for accountID in allowed {
+            try grants.allow(agentID: agent.id, accountID: accountID)
+        }
         let gateway = AgentReadAPI(
             read: ReadAPI(index: index),
             pairing: pairing,

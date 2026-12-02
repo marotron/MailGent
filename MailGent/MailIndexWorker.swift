@@ -25,6 +25,7 @@ struct IndexIncrementalSnapshot: Sendable {
     let removedCount: Int
     let lastIngestAt: Date?
     let newestMessageDate: String?
+    let accounts: [AccountIndexFreshness]
 }
 
 struct IndexPageSnapshot: Sendable {
@@ -143,7 +144,8 @@ actor MailIndexWorker {
             newMessages: newMessages,
             removedCount: ingest.removed.count,
             lastIngestAt: freshness.lastIngestAt,
-            newestMessageDate: freshness.newestMessageDate
+            newestMessageDate: freshness.newestMessageDate,
+            accounts: freshness.accounts
         )
     }
 

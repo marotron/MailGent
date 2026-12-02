@@ -1855,7 +1855,7 @@ public struct LoopbackMCPServer {
             [
                 "name": "status",
                 "description":
-                    "Index lifecycle and freshness. While the companion is indexing, state is indexing with indexedSoFar/totalHint/currentTask; when ready, state is ready plus lastIngestAt, newestMessageDate, indexedCount. Also returns source and agentMayChangeSource when bound.",
+                    "Index lifecycle and freshness. While the companion is indexing, state is indexing with indexedSoFar/totalHint/currentTask; when ready, state is ready plus lastIngestAt, newestMessageDate, indexedCount, and accounts[{accountID, newestMessageDate, indexedCount}] for granted accounts. Use accounts[].newestMessageDate for one inbox — do not infer that account is stale from the global newestMessageDate alone. Also returns source and agentMayChangeSource when bound.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [:] as [String: Any]
@@ -1864,7 +1864,7 @@ public struct LoopbackMCPServer {
             [
                 "name": "update",
                 "description":
-                    "Run an incremental ingest from Apple Mail and wait until it finishes. Returns newCount (arrivals outside Trash/Junk) and removedCount, plus the same freshness fields as status. Call list_new to fetch those new messages.",
+                    "Run an incremental ingest from Apple Mail and wait until it finishes. Returns newCount (arrivals outside Trash/Junk) and removedCount, plus the same freshness fields as status (including per-account newestMessageDate). Call list_new to fetch those new messages.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [:] as [String: Any]

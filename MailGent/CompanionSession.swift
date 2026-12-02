@@ -659,7 +659,8 @@ final class CompanionSession {
             freshness: IndexFreshness(
                 lastIngestAt: snapshot.lastIngestAt,
                 newestMessageDate: snapshot.newestMessageDate,
-                indexedCount: snapshot.indexedCount
+                indexedCount: snapshot.indexedCount,
+                accounts: snapshot.accounts
             )
         )
     }
