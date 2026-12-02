@@ -584,6 +584,10 @@ struct MailboxIndexTests {
 
         #expect(freshness.newestMessageDate == "Wed, 3 Jan 2024 12:00:00 +0000")
         #expect(freshness.indexedCount == 2)
+        #expect(freshness.accounts.count == 1)
+        #expect(freshness.accounts[0].accountID == accountID)
+        #expect(freshness.accounts[0].newestMessageDate == "Wed, 3 Jan 2024 12:00:00 +0000")
+        #expect(freshness.accounts[0].indexedCount == 2)
         let stamped = try #require(freshness.lastIngestAt)
         #expect(stamped >= before.addingTimeInterval(-1))
         #expect(stamped <= after.addingTimeInterval(1))
@@ -593,6 +597,58 @@ struct MailboxIndexTests {
         #expect(again.lastIngestAt == stamped)
         #expect(again.newestMessageDate == "Wed, 3 Jan 2024 12:00:00 +0000")
         #expect(again.indexedCount == 2)
+        #expect(again.accounts.map(\.accountID) == [accountID])
+    }
+
+    @Test func freshnessReportsNewestDatePerAccount() throws {
+        let root = try FixtureTree()
+        defer { root.remove() }
+
+        let accountA = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+        let accountB = "BBBBBBBB-CCCC-DDDD-EEEE-FFFFFFFFFFFF"
+        try root.writeEmlx(
+            named: "1.emlx",
+            rfc822: """
+            From: A <a@example.com>
+            To: Bob <bob@example.com>
+            Subject: Older A
+            Date: Mon, 1 Jan 2024 00:00:00 +0000
+            Content-Type: text/plain
+
+            a
+            """,
+            account: accountA,
+            mailbox: "INBOX.mbox"
+        )
+        try root.writeEmlx(
+            named: "2.emlx",
+            rfc822: """
+            From: B <b@example.com>
+            To: Bob <bob@example.com>
+            Subject: Newer B
+            Date: Wed, 3 Jan 2024 12:00:00 +0000
+            Content-Type: text/plain
+
+            b
+            """,
+            account: accountB,
+            mailbox: "INBOX.mbox"
+        )
+
+        let db = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MailGent-index-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: db) }
+
+        let index = try MailboxIndex(store: MailStore(root: root.mail), databaseURL: db)
+        _ = try index.ingest()
+        let freshness = try index.freshness()
+
+        #expect(freshness.newestMessageDate == "Wed, 3 Jan 2024 12:00:00 +0000")
+        #expect(freshness.accounts.map(\.accountID) == [accountA, accountB])
+        #expect(freshness.accounts[0].newestMessageDate == "Mon, 1 Jan 2024 00:00:00 +0000")
+        #expect(freshness.accounts[0].indexedCount == 1)
+        #expect(freshness.accounts[1].newestMessageDate == "Wed, 3 Jan 2024 12:00:00 +0000")
+        #expect(freshness.accounts[1].indexedCount == 1)
     }
 
     @Test func ingestRemovesDeletedMessageFromIndex() throws {

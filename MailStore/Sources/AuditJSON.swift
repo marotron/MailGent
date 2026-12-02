@@ -28,7 +28,17 @@ enum AuditJSON {
         extra: [String: Any] = [:]
     ) -> [String: Any] {
         var payload: [String: Any] = [
-            "indexedCount": freshness.indexedCount
+            "indexedCount": freshness.indexedCount,
+            "accounts": freshness.accounts.map { account -> [String: Any] in
+                var row: [String: Any] = [
+                    "accountID": account.accountID,
+                    "indexedCount": account.indexedCount
+                ]
+                if let newestMessageDate = account.newestMessageDate {
+                    row["newestMessageDate"] = newestMessageDate
+                }
+                return row
+            }
         ]
         if let lastIngestAt = freshness.lastIngestAt {
             payload["lastIngestAt"] = iso8601(lastIngestAt)

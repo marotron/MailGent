@@ -272,7 +272,8 @@ public final class MailboxIndex {
         IndexFreshness(
             lastIngestAt: try lastIngestAt(),
             newestMessageDate: try newestMessageDate(),
-            indexedCount: try messageCount()
+            indexedCount: try messageCount(),
+            accounts: try accountFreshness()
         )
     }
 
@@ -304,6 +305,42 @@ public final class MailboxIndex {
             }
         )
         return date
+    }
+
+    /// Per-account newest date + row counts (account_id ascending).
+    public func accountFreshness() throws -> [AccountIndexFreshness] {
+        var rows: [AccountIndexFreshness] = []
+        try db.query(
+            """
+            SELECT
+                c.account_id,
+                (
+                    SELECT m.date
+                    FROM messages m
+                    WHERE m.account_id = c.account_id
+                    ORDER BY m.date_sort DESC, m.message_id DESC
+                    LIMIT 1
+                ),
+                c.cnt
+            FROM (
+                SELECT account_id, COUNT(*) AS cnt
+                FROM messages
+                GROUP BY account_id
+            ) c
+            ORDER BY c.account_id ASC
+            """,
+            row: { stmt in
+                let newest = sqlite3_column_string(stmt, 1)
+                rows.append(
+                    AccountIndexFreshness(
+                        accountID: sqlite3_column_string(stmt, 0),
+                        newestMessageDate: newest.isEmpty ? nil : newest,
+                        indexedCount: Int(sqlite3_column_int64(stmt, 2))
+                    )
+                )
+            }
+        )
+        return rows
     }
 
     private func markLastIngest(at date: Date) throws {
@@ -734,15 +771,35 @@ public struct IngestResult: Equatable, Sendable {
     }
 }
 
+/// Newest indexed message and row count for one Mail account.
+public struct AccountIndexFreshness: Equatable, Sendable {
+    public let accountID: String
+    public let newestMessageDate: String?
+    public let indexedCount: Int
+
+    public init(accountID: String, newestMessageDate: String?, indexedCount: Int) {
+        self.accountID = accountID
+        self.newestMessageDate = newestMessageDate
+        self.indexedCount = indexedCount
+    }
+}
+
 public struct IndexFreshness: Equatable, Sendable {
     public let lastIngestAt: Date?
     public let newestMessageDate: String?
     public let indexedCount: Int
+    public let accounts: [AccountIndexFreshness]
 
-    public init(lastIngestAt: Date?, newestMessageDate: String?, indexedCount: Int) {
+    public init(
+        lastIngestAt: Date?,
+        newestMessageDate: String?,
+        indexedCount: Int,
+        accounts: [AccountIndexFreshness] = []
+    ) {
         self.lastIngestAt = lastIngestAt
         self.newestMessageDate = newestMessageDate
         self.indexedCount = indexedCount
+        self.accounts = accounts
     }
 }
 

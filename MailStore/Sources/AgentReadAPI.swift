@@ -1429,7 +1429,7 @@ public struct AgentReadAPI {
         let started = Date()
         let agent = try authenticate(credential)
         do {
-            let freshness = try read.freshness()
+            let freshness = filterFreshness(try read.freshness(), agentID: agent.id)
             record(
                 kind: .status,
                 agent: agent,
@@ -1456,7 +1456,12 @@ public struct AgentReadAPI {
         let started = Date()
         let agent = try authenticate(credential)
         do {
-            let outcome = try await updater.update()
+            let raw = try await updater.update()
+            let outcome = IndexUpdateOutcome(
+                newCount: raw.newCount,
+                removedCount: raw.removedCount,
+                freshness: filterFreshness(raw.freshness, agentID: agent.id)
+            )
             record(
                 kind: .updateIndex,
                 agent: agent,
@@ -1477,6 +1482,17 @@ public struct AgentReadAPI {
             )
             throw error
         }
+    }
+
+    /// Keep global totals; expose per-account rows only for accounts this agent has a grant on.
+    private func filterFreshness(_ freshness: IndexFreshness, agentID: String) -> IndexFreshness {
+        let allowed = Set(grants.list(agentID: agentID).map(\.accountID))
+        return IndexFreshness(
+            lastIngestAt: freshness.lastIngestAt,
+            newestMessageDate: freshness.newestMessageDate,
+            indexedCount: freshness.indexedCount,
+            accounts: freshness.accounts.filter { allowed.contains($0.accountID) }
+        )
     }
 
     private func loadAttachmentResult(
