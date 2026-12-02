@@ -42,6 +42,69 @@ struct LoopbackMCPServerTests {
         #expect(env.audit.entries().contains { $0.kind == .search && $0.detail == "invoice" })
     }
 
+    @Test func listAndSearchAcceptAccountScopeAndPagination() async throws {
+        let env = try MultiAccountLoopbackFixture()
+        defer { env.remove() }
+
+        let listScoped = await env.server.handle(
+            LoopbackMCPRequest(
+                method: "POST",
+                path: "/mcp",
+                headers: ["Authorization": "Bearer \(env.credential)"],
+                body: try Self.toolCallJSONObject(
+                    name: "list",
+                    arguments: [
+                        "accountID": env.accountA,
+                        "limit": 10
+                    ]
+                )
+            )
+        )
+        #expect(listScoped.status == 200)
+        let listPayload = try Self.toolPayload(listScoped.body)
+        let listItems = try #require(listPayload["items"] as? [[String: Any]])
+        #expect(listItems.count == 1)
+        #expect(listItems[0]["accountID"] as? String == env.accountA)
+        #expect(listItems[0]["subject"] as? String == "Alpha A")
+        #expect(!listScoped.body.contains("Alpha B"))
+
+        let searchScoped = await env.server.handle(
+            LoopbackMCPRequest(
+                method: "POST",
+                path: "/mcp",
+                headers: ["Authorization": "Bearer \(env.credential)"],
+                body: try Self.toolCallJSONObject(
+                    name: "search",
+                    arguments: [
+                        "query": "alpha",
+                        "accountID": env.accountB,
+                        "placement": "INBOX",
+                        "limit": 10
+                    ]
+                )
+            )
+        )
+        #expect(searchScoped.status == 200)
+        let searchPayload = try Self.toolPayload(searchScoped.body)
+        let searchItems = try #require(searchPayload["items"] as? [[String: Any]])
+        #expect(searchItems.count == 1)
+        #expect(searchItems[0]["accountID"] as? String == env.accountB)
+        #expect(searchItems[0]["subject"] as? String == "Alpha B")
+        #expect(!searchScoped.body.contains("Alpha A"))
+
+        let tools = await env.server.handle(
+            LoopbackMCPRequest(
+                method: "POST",
+                path: "/mcp",
+                headers: ["Authorization": "Bearer \(env.credential)"],
+                body: Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.utf8)
+            )
+        )
+        #expect(tools.body.contains("\"name\":\"list\""))
+        #expect(tools.body.contains("\"accountID\""))
+        #expect(tools.body.contains("busy inboxes can crowd out quiet ones"))
+    }
+
     @Test func searchWithFTSOperatorSyntaxReturnsHitsNotInternalError() async throws {
         let env = try LoopbackFixture()
         defer { env.remove() }
@@ -2585,6 +2648,77 @@ private func intValue(_ any: Any?) -> Int? {
     case let n as Int: n
     case let n as NSNumber: n.intValue
     default: nil
+    }
+}
+
+/// Two granted accounts so MCP list/search can prove account scoping.
+private struct MultiAccountLoopbackFixture {
+    let root: FixtureTree
+    let db: URL
+    let credential = "secret-token"
+    let accountA = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+    let accountB = "BBBBBBBB-CCCC-DDDD-EEEE-FFFFFFFFFFFF"
+    let audit: AuditLog
+    let server: LoopbackMCPServer
+
+    init() throws {
+        root = try FixtureTree()
+        try root.writeEmlx(
+            named: "1.emlx",
+            rfc822: """
+            From: A <a@example.com>
+            To: Bob <bob@example.com>
+            Subject: Alpha A
+            Date: Mon, 1 Jan 2024 00:00:00 +0000
+            Content-Type: text/plain
+
+            alpha
+            """,
+            account: accountA,
+            mailbox: "INBOX.mbox"
+        )
+        try root.writeEmlx(
+            named: "2.emlx",
+            rfc822: """
+            From: B <b@example.com>
+            To: Bob <bob@example.com>
+            Subject: Alpha B
+            Date: Wed, 3 Jan 2024 00:00:00 +0000
+            Content-Type: text/plain
+
+            alpha
+            """,
+            account: accountB,
+            mailbox: "INBOX.mbox"
+        )
+
+        db = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MailGent-mcp-multi-\(UUID().uuidString).sqlite")
+        let index = try MailboxIndex(store: MailStore(root: root.mail), databaseURL: db)
+        _ = try index.ingest()
+
+        audit = AuditLog()
+        let pairing = Pairing(audit: audit)
+        let agent = try pairing.register(
+            name: "Cursor",
+            trustClass: .machineLocal,
+            credential: credential
+        )
+        let grants = GrantGate()
+        try grants.allow(agentID: agent.id, accountID: accountA)
+        try grants.allow(agentID: agent.id, accountID: accountB)
+        let gateway = AgentReadAPI(
+            read: ReadAPI(index: index),
+            pairing: pairing,
+            grants: grants,
+            audit: audit
+        )
+        server = LoopbackMCPServer(gateway: gateway)
+    }
+
+    func remove() {
+        root.remove()
+        try? FileManager.default.removeItem(at: db)
     }
 }
 

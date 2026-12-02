@@ -12,6 +12,8 @@ Release section headings use semver only (`## [0.4.0]`). **alpha** stays in READ
 
 - Settings → General → **Mail sync**: off-by-default **Ask Apple Mail to fetch when mail looks stale** (Update / MCP `update` only; newest indexed message older than 15 minutes or missing); nested **Open Mail if it isn’t running** stays disabled until the master toggle is on, and opens Mail in the background without bringing it forward. Status briefly shows **Asking Apple Mail to fetch…** then **Checking for new messages…**. Automation failures still continue the index update.
 
+- MCP `list` and `search` accept optional `accountID`, `placement`, `limit`, and `cursor` (list previously had an empty schema). Tool descriptions warn that a global `list` can crowd out quiet accounts — scope with `accountID` from `list_accounts` when checking one inbox.
+
 ## [0.25.2] - 2026-11-14
 
 ### Changed

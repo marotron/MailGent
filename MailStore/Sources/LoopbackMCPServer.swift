@@ -217,16 +217,30 @@ public struct LoopbackMCPServer {
         case "search":
             let query = arguments["query"] as? String ?? ""
             let limit = Self.intArgument(arguments["limit"]) ?? 25
-            let cursor = arguments["cursor"] as? String
+            let cursor = Self.optionalStringArgument(arguments["cursor"])
+            let accountID = Self.optionalStringArgument(arguments["accountID"])
+            let placement = Self.optionalStringArgument(arguments["placement"])
             let page = try gateway.search(
                 query,
                 credential: credential,
                 limit: limit,
-                cursor: cursor
+                cursor: cursor,
+                accountID: accountID,
+                placement: placement
             )
             return try jsonString(AuditJSON.page(page))
         case "list":
-            let page = try gateway.list(credential: credential)
+            let limit = Self.intArgument(arguments["limit"]) ?? 25
+            let cursor = Self.optionalStringArgument(arguments["cursor"])
+            let accountID = Self.optionalStringArgument(arguments["accountID"])
+            let placement = Self.optionalStringArgument(arguments["placement"])
+            let page = try gateway.list(
+                credential: credential,
+                limit: limit,
+                cursor: cursor,
+                accountID: accountID,
+                placement: placement
+            )
             return try jsonString(AuditJSON.page(page))
         case "list_new", "listNew":
             let limit = Self.intArgument(arguments["limit"]) ?? 100
@@ -1421,6 +1435,13 @@ public struct LoopbackMCPServer {
         }
     }
 
+    /// Non-empty trimmed string, or nil when missing/blank.
+    private static func optionalStringArgument(_ value: Any?) -> String? {
+        guard let raw = value as? String else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     private func rpcOK(id: Any, result: [String: Any]) throws -> LoopbackMCPResponse {
         let envelope: [String: Any] = [
             "jsonrpc": "2.0",
@@ -1598,13 +1619,21 @@ public struct LoopbackMCPServer {
             [
                 "name": "search",
                 "description":
-                    "Search granted Apple Mail messages by full-text query. Results are newest-first, with subject/from matches ranked above body-only hits. Pass cursor from nextCursor to page. Returns headers only (accountID, placement, id, subject, from, date, isPartial) — never body. Always follow with get for each hit you need to read.",
+                    "Search granted Apple Mail messages by full-text query. Results are newest-first, with subject/from matches ranked above body-only hits. Optional accountID / placement narrow to one mailbox (use list_accounts for IDs). Pass cursor from nextCursor to page. Returns headers only (accountID, placement, id, subject, from, date, isPartial) — never body. Always follow with get for each hit you need to read. A quiet account needs an account-scoped search/list — do not infer sync lag from a global newest page.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "query": ["type": "string", "description": "Full-text search query"],
                         "limit": ["type": "integer", "description": "Page size (1–100, default 25)"],
-                        "cursor": ["type": "string", "description": "Opaque page cursor from a prior nextCursor"]
+                        "cursor": ["type": "string", "description": "Opaque page cursor from a prior nextCursor"],
+                        "accountID": [
+                            "type": "string",
+                            "description": "Optional. Restrict hits to this Mail account id from list_accounts."
+                        ],
+                        "placement": [
+                            "type": "string",
+                            "description": "Optional. Restrict hits to this mailbox placement (e.g. INBOX)."
+                        ]
                     ],
                     "required": ["query"]
                 ]
@@ -1612,10 +1641,21 @@ public struct LoopbackMCPServer {
             [
                 "name": "list",
                 "description":
-                    "List recent granted Apple Mail messages. Headers only — never body. Follow with get to read a message.",
+                    "List recent granted Apple Mail messages, newest-first. Optional accountID / placement / limit / cursor (default limit 25, max 100). Without accountID this is global across accounts — busy inboxes can crowd out quiet ones; for one account’s newest mail pass accountID from list_accounts. Headers only — never body. Follow with get to read a message.",
                 "inputSchema": [
                     "type": "object",
-                    "properties": [:] as [String: Any]
+                    "properties": [
+                        "limit": ["type": "integer", "description": "Page size (1–100, default 25)"],
+                        "cursor": ["type": "string", "description": "Opaque page cursor from a prior nextCursor"],
+                        "accountID": [
+                            "type": "string",
+                            "description": "Optional. Restrict to this Mail account id from list_accounts."
+                        ],
+                        "placement": [
+                            "type": "string",
+                            "description": "Optional. Restrict to this mailbox placement (e.g. INBOX)."
+                        ]
+                    ]
                 ]
             ],
             [

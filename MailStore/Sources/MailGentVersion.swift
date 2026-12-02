@@ -7,7 +7,7 @@ public enum MailGentVersion {
     public static let marketing = "0.25.3"
 
     /// `0` = shipped marketing line; `N > 0` → SemVer pre-release `marketing-rc.N`.
-    public static let releaseCandidate = 1
+    public static let releaseCandidate = 2
 
     /// Display / MCP label: `0.24.1` or `0.24.1-rc.1`.
     public static var label: String {
