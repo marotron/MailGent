@@ -8,6 +8,8 @@ Release section headings use semver only (`## [0.4.0]`). **alpha** stays in READ
 
 ## [Unreleased]
 
+## [0.25.3] - 2026-12-02
+
 ### Added
 
 - Settings → General → **Mail sync**: off-by-default **Ask Apple Mail to fetch when mail looks stale** (Update / MCP `update` only; newest indexed message older than 15 minutes or missing); nested **Open Mail if it isn’t running** stays disabled until the master toggle is on, and opens Mail in the background without bringing it forward. Status briefly shows **Asking Apple Mail to fetch…** then **Checking for new messages…**. Automation failures still continue the index update.
