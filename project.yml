@@ -54,17 +54,17 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.mailgent.MailGent
-        MARKETING_VERSION: "0.25.2"
-        CURRENT_PROJECT_VERSION: 98
+        MARKETING_VERSION: "0.25.3"
+        CURRENT_PROJECT_VERSION: 101
         # 0 = shipped marketing line; N>0 → About/menu show X.Y.Z-rc.N (not in MARKETING_VERSION).
-        INFOPLIST_KEY_MailGentReleaseCandidate: "0"
+        INFOPLIST_KEY_MailGentReleaseCandidate: "3"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: MailGent
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         INFOPLIST_KEY_LSUIElement: YES
         INFOPLIST_KEY_NSPrincipalClass: MailGentApplication
         INFOPLIST_KEY_NSHumanReadableCopyright: Copyright © 2026
-        INFOPLIST_KEY_NSAppleEventsUsageDescription: MailGent sends or opens proposed messages in Apple Mail when you confirm.
+        INFOPLIST_KEY_NSAppleEventsUsageDescription: MailGent asks Apple Mail to fetch new messages when you Update, and sends or opens proposed messages when you confirm.
         INFOPLIST_KEY_CFBundleIconFile: AppIcon
         INFOPLIST_KEY_CFBundleIconName: AppIcon
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

@@ -449,7 +449,7 @@ public final class MailboxIndex {
             SELECT account_id, placement, message_id, from_addr, to_addr, date, subject, is_partial, cc_addr
             FROM messages
             \(whereSQL)
-            ORDER BY account_id, placement, message_id
+            ORDER BY date_sort DESC, message_id DESC
             LIMIT ? OFFSET ?
             """,
             bind: { stmt in

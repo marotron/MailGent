@@ -60,20 +60,66 @@ struct ReadAPITests {
         let api = ReadAPI(index: index)
 
         let first = try api.list(limit: 2)
-        #expect(first.items.map(\.id) == ["1", "2"])
-        #expect(first.items.map(\.subject) == ["One", "Two"])
+        #expect(first.items.map(\.id) == ["3", "2"])
+        #expect(first.items.map(\.subject) == ["Three", "Two"])
         #expect(first.items[0].accountID == accountID)
         #expect(first.items[0].placement == "INBOX")
         #expect(first.nextCursor != nil)
 
         let second = try api.list(limit: 2, cursor: first.nextCursor)
-        #expect(second.items.map(\.id) == ["3"])
-        #expect(second.items[0].subject == "Three")
+        #expect(second.items.map(\.id) == ["1"])
+        #expect(second.items[0].subject == "One")
         #expect(second.nextCursor == nil)
 
         let all = try api.list()
-        #expect(all.items.map(\.id) == ["1", "2", "3"])
+        #expect(all.items.map(\.id) == ["3", "2", "1"])
         #expect(all.nextCursor == nil)
+    }
+
+    @Test func listOrdersAcrossPlacementsByDateNotMailboxName() throws {
+        let root = try FixtureTree()
+        defer { root.remove() }
+
+        let accountID = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+        try root.writeEmlx(
+            named: "1.emlx",
+            rfc822: """
+            From: Archive <old@example.com>
+            To: Bob <bob@example.com>
+            Subject: Old archive
+            Date: Thu, 27 Dec 2012 12:32:16 +0000
+            Content-Type: text/plain
+
+            ancient
+            """,
+            account: accountID,
+            mailbox: "Archive.mbox"
+        )
+        try root.writeEmlx(
+            named: "2.emlx",
+            rfc822: """
+            From: Inbox <new@example.com>
+            To: Bob <bob@example.com>
+            Subject: Fresh inbox
+            Date: Tue, 8 Sep 2026 11:39:17 +0000
+            Content-Type: text/plain
+
+            recent
+            """,
+            account: accountID,
+            mailbox: "INBOX.mbox"
+        )
+
+        let db = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MailGent-index-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: db) }
+
+        let index = try MailboxIndex(store: MailStore(root: root.mail), databaseURL: db)
+        _ = try index.ingest()
+        let page = try ReadAPI(index: index).list(limit: 10)
+
+        #expect(page.items.map(\.subject) == ["Fresh inbox", "Old archive"])
+        #expect(page.items.map(\.placement) == ["INBOX", "Archive"])
     }
 
     @Test func listNewReturnsOnlyLastIngestPassNewestFirst() throws {

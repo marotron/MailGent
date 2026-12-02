@@ -635,6 +635,7 @@ final class CompanionSession {
 
     /// Shared path for UI Update and MCP `update` (waits for completion).
     private func runIncrementalIngestCore() async throws -> IndexUpdateOutcome {
+        await maybeAskAppleMailToFetchIfStale()
         let snapshot = try await worker.incrementalIngest { [weak self] progress in
             Task { @MainActor in
                 self?.applyIngestProgress(progress)
@@ -707,6 +708,31 @@ final class CompanionSession {
                 }
             }
         )
+    }
+
+    /// Optional poke before ingest: Settings → Mail sync. Failures never block Update.
+    private func maybeAskAppleMailToFetchIfStale() async {
+        guard MailGentPreferences.fetchMailWhenStale else { return }
+        guard source == .liveMail else { return }
+
+        let newestMessageDate: String?
+        if let freshness = try? await worker.freshness() {
+            newestMessageDate = freshness.newestMessageDate
+        } else {
+            newestMessageDate = nil
+        }
+        guard MailIndexStaleness.isMailIndexStale(newestMessageDate: newestMessageDate) else {
+            return
+        }
+
+        status = "Asking Apple Mail to fetch…"
+        ingestCurrentTask = "Asking Apple Mail to fetch…"
+        MailGentLog.trace("asking Apple Mail to fetch (index looks stale)")
+        await AppleMailFetchHelper.pokeCheckForNewMail(
+            openIfNeeded: MailGentPreferences.openMailIfNotRunning
+        )
+        status = "Checking for new messages…"
+        ingestCurrentTask = "Checking for new messages…"
     }
 
     private func updateIndexForMCP() async throws -> IndexUpdateOutcome {
