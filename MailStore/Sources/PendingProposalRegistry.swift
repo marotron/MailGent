@@ -7,8 +7,24 @@ public enum PendingProposalSubmitResult: Equatable, Sendable {
     case deduped(proposalId: String, expiresAt: Date, proposal: SendProposal)
     /// Same agent already sent this envelope within the hard-timeout retention window.
     case alreadySent(proposalId: String, proposal: SendProposal)
+    /// Delivery may have happened; do not retry during the retention window.
+    case deliveryUnknown(proposalId: String, proposal: SendProposal)
     /// Another agent already has an open confirm for this envelope.
     case conflict(proposalId: String, agentName: String, expiresAt: Date)
+}
+
+/// A draft or revision cannot take an envelope owned by another proposal.
+public enum PendingProposalEnvelopeError: Error, Equatable, Sendable {
+    case conflict(proposalId: String)
+    case alreadySent(proposalId: String)
+    case deliveryUnknown(proposalId: String)
+}
+
+public enum PendingProposalClaimError: Error, Equatable, Sendable {
+    case unavailable
+    case expired
+    case invalidProposal
+    case envelope(PendingProposalEnvelopeError)
 }
 
 /// Soft-wait result for `await_propose_send`.
@@ -58,7 +74,13 @@ public final class PendingProposalRegistry: @unchecked Sendable {
         var revisionRoundTrips: Int
         var revisionResults: [ProposalInstructionResult]
         var expired: Bool
-        /// Single-flight deliver: idle → inFlight → succeeded (or back to idle on failure).
+        var preparingAttachments: Bool
+        var attachmentPreparationError: String?
+        var attachmentPreparationStatus: String?
+        var attachmentPreparationReference: String?
+        var attachmentBatches: [StagedMailAttachments]
+        var proposedAttachments: [StagedMailAttachment]
+        /// A failed external handoff can be uncertain, not safely retryable.
         var deliveryPhase: DeliveryPhase
         var waiters: [Waiter]
         var terminalAt: Date?
@@ -68,12 +90,14 @@ public final class PendingProposalRegistry: @unchecked Sendable {
         let proposalId: String
         let proposal: SendProposal
         let retainUntil: Date
+        let uncertain: Bool
     }
 
     private enum DeliveryPhase: Equatable {
         case idle
         case inFlight
         case succeeded
+        case uncertain
     }
 
     private let lock = NSLock()
@@ -161,20 +185,31 @@ public final class PendingProposalRegistry: @unchecked Sendable {
     }
 
     @discardableResult
-    public func submit(agentID: String, proposal: SendProposal) -> PendingProposalSubmitResult {
+    public func submit(
+        agentID: String,
+        proposal: SendProposal,
+        preparationKey: String? = nil
+    ) -> PendingProposalSubmitResult {
         expireIfNeeded()
-        let key = Self.envelopeKey(
-            to: proposal.to,
-            cc: proposal.cc,
-            bcc: proposal.bcc,
-            sender: proposal.sender,
-            subject: proposal.subject
-        )
+        let key = preparationKey.map { Self.envelopeKey(for: proposal) + "\u{1f}preparing:" + $0 }
+            ?? Self.envelopeKey(for: proposal)
         lock.lock()
-        if let terminal = envelopeTerminalIndex[key], terminal.retainUntil > now() {
+        if let existingID = envelopeIndex[key],
+           let existing = entries[existingID],
+           existing.deliveryPhase == .inFlight {
+            lock.unlock()
+            if existing.agentID == agentID {
+                return .deduped(proposalId: existingID, expiresAt: existing.expiresAt, proposal: existing.proposal)
+            }
+            return .conflict(proposalId: existingID, agentName: existing.proposal.agentName, expiresAt: existing.expiresAt)
+        }
+        if let terminal = envelopeTerminalIndex[key], terminalIsRetainedLocked(terminal) {
             let proposalId = terminal.proposalId
             let stored = terminal.proposal
             lock.unlock()
+            if terminal.uncertain {
+                return .deliveryUnknown(proposalId: proposalId, proposal: stored)
+            }
             return .alreadySent(proposalId: proposalId, proposal: stored)
         }
         if let existingID = envelopeIndex[key],
@@ -196,6 +231,25 @@ public final class PendingProposalRegistry: @unchecked Sendable {
             lock.unlock()
             return .deduped(proposalId: existingID, expiresAt: expiresAt, proposal: stored)
         }
+        // A reused id must never overwrite an entry or orphan its envelope index.
+        if let existing = entries[proposal.id] {
+            lock.unlock()
+            return .conflict(
+                proposalId: existing.proposalId,
+                agentName: existing.proposal.agentName,
+                expiresAt: existing.expiresAt
+            )
+        }
+        if let terminal = envelopeTerminalIndex.values.first(where: {
+            $0.proposalId == proposal.id && terminalIsRetainedLocked($0)
+        }) {
+            lock.unlock()
+            return .conflict(
+                proposalId: terminal.proposalId,
+                agentName: terminal.proposal.agentName,
+                expiresAt: terminal.retainUntil
+            )
+        }
         let timeout = hardTimeoutSeconds
         let expiresAt = now().addingTimeInterval(timeout)
         let id = proposal.id
@@ -213,6 +267,12 @@ public final class PendingProposalRegistry: @unchecked Sendable {
             revisionRoundTrips: 0,
             revisionResults: [],
             expired: false,
+            preparingAttachments: preparationKey != nil,
+            attachmentPreparationError: nil,
+            attachmentPreparationStatus: nil,
+            attachmentPreparationReference: nil,
+            attachmentBatches: [],
+            proposedAttachments: proposal.attachments,
             deliveryPhase: .idle,
             waiters: [],
             terminalAt: nil
@@ -261,21 +321,34 @@ public final class PendingProposalRegistry: @unchecked Sendable {
             lock.unlock()
             return .finished(.expired)
         }
-        if let decision = entry.decision {
+        if entry.preparingAttachments || entry.attachmentPreparationError != nil || entry.attachmentPreparationStatus != nil {
+            lock.unlock()
+            return .finished(.stillAwaiting)
+        }
+        if entry.deliveryPhase == .uncertain {
+            lock.unlock()
+            return .finished(.unknown)
+        }
+        if entry.deliveryPhase != .inFlight, let decision = entry.decision {
             lock.unlock()
             return .finished(.decided(decision))
         }
-        if let interim = entry.pendingInterim {
+        if entry.deliveryPhase == .idle, let interim = entry.pendingInterim {
             entry.pendingInterim = nil
             entries[id] = entry
             lock.unlock()
             return .finished(.decided(interim))
         }
+        let protectedHandoff = entry.deliveryPhase == .inFlight || entry.deliveryPhase == .succeeded
         let remainingHard = entry.expiresAt.timeIntervalSince(now())
         lock.unlock()
+        if protectedHandoff {
+            return .needsWait(soft)
+        }
         if remainingHard <= 0 {
             expire(id: id)
-            return .finished(.expired)
+            // A claim may have won the race with expiry.
+            return peekAwaitState(id: id, soft: soft)
         }
         return .needsWait(min(soft, remainingHard))
     }
@@ -290,8 +363,9 @@ public final class PendingProposalRegistry: @unchecked Sendable {
         defer { lock.unlock() }
         guard var live = entries[id] else { return .unknown }
         if live.expired { return .expired }
-        if let decision = live.decision { return .decided(decision) }
-        if let interim = live.pendingInterim {
+        if live.deliveryPhase == .uncertain { return .unknown }
+        if live.deliveryPhase != .inFlight, let decision = live.decision { return .decided(decision) }
+        if live.deliveryPhase == .idle, let interim = live.pendingInterim {
             live.pendingInterim = nil
             entries[id] = live
             return .decided(interim)
@@ -308,8 +382,21 @@ public final class PendingProposalRegistry: @unchecked Sendable {
         decision: SendProposalDecision,
         payload: ProposalAgentPayload? = nil
     ) -> Bool {
+        expireIfNeeded()
         lock.lock()
         guard var entry = entries[id], !entry.expired, entry.decision == nil else {
+            lock.unlock()
+            return false
+        }
+        guard entry.deliveryPhase != .idle || entry.expiresAt > now() else {
+            lock.unlock()
+            expire(id: id)
+            return false
+        }
+        guard entry.deliveryPhase != .inFlight, entry.deliveryPhase != .uncertain,
+              !entry.preparingAttachments, entry.attachmentPreparationError == nil, entry.attachmentPreparationStatus == nil,
+              entry.deliveryPhase != .succeeded || decision == .send || decision == .openInMail
+        else {
             lock.unlock()
             return false
         }
@@ -327,18 +414,24 @@ public final class PendingProposalRegistry: @unchecked Sendable {
         entry.terminalAt = terminalInstant
         let waiters = entry.waiters
         entry.waiters = []
-        envelopeIndex[entry.envelopeKey] = nil
+        removeEnvelopeIndexLocked(key: entry.envelopeKey, owner: id)
         if decision == .send {
             envelopeTerminalIndex[entry.envelopeKey] = TerminalEnvelope(
                 proposalId: id,
                 proposal: entry.proposal,
-                retainUntil: terminalInstant.addingTimeInterval(hardTimeoutSeconds)
+                retainUntil: terminalInstant.addingTimeInterval(hardTimeoutSeconds),
+                uncertain: false
             )
         }
         entries[id] = entry
         cancelExpiryTaskLocked(id: id)
         lock.unlock()
 
+        if decision == .cancel {
+            for batch in entry.attachmentBatches { try? batch.cleanup() }
+        } else if decision == .send || decision == .openInMail {
+            Self.scheduleAttachmentCleanup(entry.attachmentBatches)
+        }
         for waiter in waiters {
             waiter.continuation.resume(returning: .decided(decision))
         }
@@ -350,7 +443,7 @@ public final class PendingProposalRegistry: @unchecked Sendable {
     public func expireIfNeeded() {
         lock.lock()
         let due = entries.values
-            .filter { !$0.expired && $0.decision == nil && $0.expiresAt <= now() }
+            .filter { !$0.expired && $0.decision == nil && $0.deliveryPhase == .idle && $0.expiresAt <= now() }
             .map(\.proposalId)
         lock.unlock()
         for id in due {
@@ -378,47 +471,245 @@ public final class PendingProposalRegistry: @unchecked Sendable {
         return entries[id]?.expiresAt
     }
 
-    /// Claim the one-shot deliver. Fails when expired, in-flight, or already succeeded.
+    /// Legacy claim for the existing await fallback, which uses the stored draft.
     ///
-    /// Decision may still be `nil` when the confirm UI owns the Send handoff (claim → AppleScript
-    /// → mark succeeded, then resolve). `await_propose_send` claims after a decision as before
-    /// (including `.cancel`, which only marks the claim succeeded).
+    /// A caller delivering an edited or approved draft must instead use
+    /// `claimDelivery(id:approvedProposal:payload:)` and deliver only after success.
     public func claimDelivery(id: String) -> Bool {
+        expireIfNeeded()
         lock.lock()
         defer { lock.unlock() }
         guard var entry = entries[id],
               !entry.expired,
-              entry.deliveryPhase == .idle
+              (entry.decision != nil || entry.expiresAt > now()),
+              entry.deliveryPhase == .idle,
+              !entry.preparingAttachments, entry.attachmentPreparationError == nil, entry.attachmentPreparationStatus == nil
         else {
             return false
         }
+        if let owner = envelopeIndex[entry.envelopeKey], owner != id { return false }
+        if let terminal = envelopeTerminalIndex[entry.envelopeKey],
+           terminalIsRetainedLocked(terminal), terminal.proposalId != id { return false }
         entry.deliveryPhase = .inFlight
+        entry.pendingInterim = nil
+        envelopeIndex[entry.envelopeKey] = id
         entries[id] = entry
         return true
     }
 
-    /// After a failed AppleScript (or pre-deliver check), free the claim so a later await can retry.
-    public func releaseDeliveryClaim(id: String) {
+    /// Atomically stage exactly the approved draft and payload and claim its handoff.
+    /// Deliver only the passed proposal after `.success`; on failure do not deliver it.
+    /// Release only when the caller knows no external handoff occurred. If an Apple Event
+    /// may have been accepted despite an error, call `markDeliveryUncertain(id:)` instead.
+    public func claimDelivery(
+        id: String,
+        approvedProposal: SendProposal,
+        payload: ProposalAgentPayload? = nil
+    ) -> Result<Void, PendingProposalClaimError> {
+        expireIfNeeded()
         lock.lock()
         defer { lock.unlock() }
-        guard var entry = entries[id], entry.deliveryPhase == .inFlight else { return }
-        entry.deliveryPhase = .idle
+        guard var entry = entries[id] else { return .failure(.unavailable) }
+        guard !entry.expired, entry.expiresAt > now() else { return .failure(.expired) }
+        guard entry.decision == nil, entry.deliveryPhase == .idle,
+              !entry.preparingAttachments, entry.attachmentPreparationError == nil,
+              entry.attachmentPreparationStatus == nil else { return .failure(.unavailable) }
+        guard approvedProposal.id == id else { return .failure(.invalidProposal) }
+        let key = Self.envelopeKey(for: approvedProposal)
+        if let error = envelopeErrorLocked(key: key, owner: id) {
+            return .failure(.envelope(error))
+        }
+        removeEnvelopeIndexLocked(key: entry.envelopeKey, owner: id)
+        entry.envelopeKey = key
+        entry.proposal = approvedProposal
+        entry.agentPayload = payload
+        entry.pendingInterim = nil
+        entry.awaitingRevision = false
+        entry.revisionKind = nil
+        entry.deliveryPhase = .inFlight
+        envelopeIndex[key] = id
         entries[id] = entry
+        return .success(())
+    }
+
+    /// Release only after a failure known to have occurred before external handoff.
+    public func releaseDeliveryClaim(id: String) {
+        lock.lock()
+        guard var entry = entries[id], entry.deliveryPhase == .inFlight else {
+            lock.unlock()
+            return
+        }
+        entry.deliveryPhase = .idle
+        if entry.decision != nil {
+            removeEnvelopeIndexLocked(key: entry.envelopeKey, owner: id)
+        }
+        entries[id] = entry
+        let shouldExpire = entry.decision == nil && entry.expiresAt <= now()
+        lock.unlock()
+        if shouldExpire { expire(id: id) }
     }
 
     /// Mark deliver finished successfully (or cancel handled). Idempotent claim stays closed.
     public func markDeliverySucceeded(id: String) {
         lock.lock()
-        defer { lock.unlock() }
-        guard var entry = entries[id], entry.deliveryPhase == .inFlight else { return }
+        guard var entry = entries[id], entry.deliveryPhase == .inFlight else {
+            lock.unlock()
+            return
+        }
         entry.deliveryPhase = .succeeded
+        let waiters = entry.decision == nil ? [] : entry.waiters
+        if entry.decision != nil { entry.waiters = [] }
+        if let decision = entry.decision {
+            let instant = now()
+            entry.terminalAt = instant
+            removeEnvelopeIndexLocked(key: entry.envelopeKey, owner: id)
+            if decision == .send {
+                envelopeTerminalIndex[entry.envelopeKey] = TerminalEnvelope(
+                    proposalId: id,
+                    proposal: entry.proposal,
+                    retainUntil: instant.addingTimeInterval(hardTimeoutSeconds),
+                    uncertain: false
+                )
+            }
+        }
         entries[id] = entry
+        let terminal = entry.decision != nil
+        let decision = entry.decision
+        lock.unlock()
+        if let decision {
+            for waiter in waiters {
+                waiter.continuation.resume(returning: .decided(decision))
+            }
+        }
+        if terminal { scheduleTerminalCleanup(id: id) }
+    }
+
+    /// Fail closed after an external handoff error whose outcome cannot be established.
+    /// Wakes all waiters with `.unknown` and blocks the envelope for the hard-timeout retention.
+    @discardableResult
+    public func markDeliveryUncertain(id: String) -> Bool {
+        lock.lock()
+        guard var entry = entries[id], entry.deliveryPhase == .inFlight else {
+            lock.unlock()
+            return false
+        }
+        let instant = now()
+        entry.deliveryPhase = .uncertain
+        entry.decision = nil
+        entry.pendingInterim = nil
+        entry.awaitingRevision = false
+        entry.revisionKind = nil
+        entry.terminalAt = instant
+        let retention = max(Self.terminalRetentionSeconds, hardTimeoutSeconds)
+        let waiters = entry.waiters
+        entry.waiters = []
+        removeEnvelopeIndexLocked(key: entry.envelopeKey, owner: id)
+        envelopeTerminalIndex[entry.envelopeKey] = TerminalEnvelope(
+            proposalId: id,
+            proposal: entry.proposal,
+            retainUntil: instant.addingTimeInterval(hardTimeoutSeconds),
+            uncertain: true
+        )
+        entries[id] = entry
+        cancelExpiryTaskLocked(id: id)
+        lock.unlock()
+        Self.scheduleAttachmentCleanup(entry.attachmentBatches)
+        for waiter in waiters {
+            waiter.continuation.resume(returning: .unknown)
+        }
+        scheduleTerminalCleanup(id: id, delay: retention)
+        return true
+    }
+
+    public func isDeliveryUncertain(id: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries[id]?.deliveryPhase == .uncertain
     }
 
     public func isDeliverySucceeded(id: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         return entries[id]?.deliveryPhase == .succeeded
+    }
+
+    public func isDeliveryInProgress(id: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries[id]?.deliveryPhase == .inFlight
+    }
+
+    public func attachmentPreparationState(id: String) -> (preparing: Bool, error: String?, status: String?, reference: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries[id] else { return (false, nil, nil, nil) }
+        return (entry.preparingAttachments, entry.attachmentPreparationError, entry.attachmentPreparationStatus, entry.attachmentPreparationReference)
+    }
+
+    /// Publishes staged bytes and moves the provisional envelope guard atomically.
+    /// The caller retains cleanup responsibility if this returns false.
+    public func finishAttachmentPreparation(
+        id: String, proposal: SendProposal, batch: StagedMailAttachments
+    ) -> Bool {
+        expireIfNeeded()
+        lock.lock()
+        defer { lock.unlock() }
+        guard var entry = entries[id], entry.preparingAttachments, !entry.expired,
+              entry.decision == nil, entry.expiresAt > now(), proposal.id == id else { return false }
+        let key = Self.envelopeKey(for: proposal)
+        if let collision = envelopeErrorLocked(key: key, owner: id) {
+            entry.preparingAttachments = false
+            switch collision {
+            case .conflict(let otherID):
+                entry.attachmentPreparationStatus = entries[otherID]?.agentID == entry.agentID ? "deduped" : "conflict"
+                entry.attachmentPreparationReference = otherID
+            case .alreadySent(let otherID):
+                entry.attachmentPreparationStatus = "already_sent"
+                entry.attachmentPreparationReference = otherID
+            case .deliveryUnknown(let otherID):
+                entry.attachmentPreparationStatus = "delivery_unknown"
+                entry.attachmentPreparationReference = otherID
+            }
+            entry.terminalAt = now()
+            removeEnvelopeIndexLocked(key: entry.envelopeKey, owner: id)
+            entries[id] = entry
+            cancelExpiryTaskLocked(id: id)
+            scheduleTerminalCleanup(id: id)
+            return false
+        }
+        removeEnvelopeIndexLocked(key: entry.envelopeKey, owner: id)
+        entry.envelopeKey = key
+        entry.proposal = proposal
+        entry.preparingAttachments = false
+        entry.attachmentBatches.append(batch)
+        entry.proposedAttachments = proposal.attachments
+        envelopeIndex[key] = id
+        entries[id] = entry
+        return true
+    }
+
+    public func failAttachmentPreparation(id: String, message: String) {
+        lock.lock()
+        guard var entry = entries[id], entry.preparingAttachments, !entry.expired else {
+            lock.unlock()
+            return
+        }
+        entry.preparingAttachments = false
+        entry.attachmentPreparationError = message
+        entry.terminalAt = now()
+        removeEnvelopeIndexLocked(key: entry.envelopeKey, owner: id)
+        entries[id] = entry
+        cancelExpiryTaskLocked(id: id)
+        lock.unlock()
+        scheduleTerminalCleanup(id: id)
+    }
+
+    public func removedAttachments(id: String) -> [StagedMailAttachment] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries[id] else { return [] }
+        let kept = Set(entry.proposal.attachments.map(\.stagedPath))
+        return entry.proposedAttachments.filter { !kept.contains($0.stagedPath) }
     }
 
     public func isExpired(id: String) -> Bool {
@@ -431,31 +722,28 @@ public final class PendingProposalRegistry: @unchecked Sendable {
     public func stagePayload(id: String, payload: ProposalAgentPayload) {
         lock.lock()
         defer { lock.unlock() }
-        guard var entry = entries[id], !entry.expired, entry.decision == nil else { return }
+        guard var entry = entries[id], !entry.expired, entry.decision == nil,
+              entry.deliveryPhase == .idle, entry.expiresAt > now() else { return }
         entry.agentPayload = payload
         entries[id] = entry
     }
 
     /// Replace the draft that delivery will use. Does not decide or reset the deadline.
-    public func updateDraft(id: String, proposal: SendProposal) {
+    @discardableResult
+    public func updateDraft(id: String, proposal: SendProposal) -> Bool {
+        expireIfNeeded()
         lock.lock()
-        guard var entry = entries[id], !entry.expired, entry.decision == nil, proposal.id == id else {
-            lock.unlock()
-            return
-        }
-        envelopeIndex[entry.envelopeKey] = nil
-        let key = Self.envelopeKey(
-            to: proposal.to,
-            cc: proposal.cc,
-            bcc: proposal.bcc,
-            sender: proposal.sender,
-            subject: proposal.subject
-        )
+        defer { lock.unlock() }
+        guard var entry = entries[id], !entry.expired, entry.decision == nil,
+              entry.deliveryPhase == .idle, entry.expiresAt > now(), proposal.id == id else { return false }
+        let key = Self.envelopeKey(for: proposal)
+        guard envelopeErrorLocked(key: key, owner: id) == nil else { return false }
+        removeEnvelopeIndexLocked(key: entry.envelopeKey, owner: id)
         entry.envelopeKey = key
         entry.proposal = proposal
         envelopeIndex[key] = id
         entries[id] = entry
-        lock.unlock()
+        return true
     }
 
     public func agentPayload(id: String) -> ProposalAgentPayload? {
@@ -480,7 +768,8 @@ public final class PendingProposalRegistry: @unchecked Sendable {
     public func canRequestRevision(id: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard let entry = entries[id], !entry.expired, entry.decision == nil else { return false }
+        guard let entry = entries[id], !entry.expired, entry.decision == nil,
+              entry.deliveryPhase == .idle, entry.expiresAt > now() else { return false }
         return entry.revisionRoundTrips < Self.revisionCap
     }
 
@@ -494,6 +783,7 @@ public final class PendingProposalRegistry: @unchecked Sendable {
                     && $0.awaitingRevision
                     && !$0.expired
                     && $0.decision == nil
+                    && $0.deliveryPhase == .idle
             }
             .map(\.proposalId)
             .sorted()
@@ -516,7 +806,8 @@ public final class PendingProposalRegistry: @unchecked Sendable {
     ) -> Bool {
         guard decision == .reviseRequested || decision == .attentionRequested else { return false }
         lock.lock()
-        guard var entry = entries[id], !entry.expired, entry.decision == nil else {
+        guard var entry = entries[id], !entry.expired, entry.decision == nil,
+              entry.deliveryPhase == .idle, entry.expiresAt > now() else {
             lock.unlock()
             return false
         }
@@ -549,14 +840,16 @@ public final class PendingProposalRegistry: @unchecked Sendable {
         agentID: String,
         proposalId: String,
         proposal: SendProposal,
-        results: [ProposalInstructionResult] = []
+        results: [ProposalInstructionResult] = [],
+        attachmentBatch: StagedMailAttachments? = nil
     ) throws {
+        expireIfNeeded()
         lock.lock()
         guard var entry = entries[proposalId] else {
             lock.unlock()
             throw ProposalRevisionApplyError.unknown
         }
-        if entry.expired {
+        if entry.expired || (entry.deliveryPhase == .idle && entry.expiresAt <= now()) {
             lock.unlock()
             throw ProposalRevisionApplyError.expired
         }
@@ -566,6 +859,7 @@ public final class PendingProposalRegistry: @unchecked Sendable {
         }
         guard entry.awaitingRevision,
               entry.decision == nil,
+              entry.deliveryPhase == .idle,
               entry.revisionKind == .reviseRequested || entry.revisionKind == .attentionRequested
         else {
             lock.unlock()
@@ -575,14 +869,12 @@ public final class PendingProposalRegistry: @unchecked Sendable {
             lock.unlock()
             throw ProposalRevisionApplyError.unknown
         }
-        envelopeIndex[entry.envelopeKey] = nil
-        let key = Self.envelopeKey(
-            to: proposal.to,
-            cc: proposal.cc,
-            bcc: proposal.bcc,
-            sender: proposal.sender,
-            subject: proposal.subject
-        )
+        let key = Self.envelopeKey(for: proposal)
+        if let error = envelopeErrorLocked(key: key, owner: proposalId) {
+            lock.unlock()
+            throw error
+        }
+        removeEnvelopeIndexLocked(key: entry.envelopeKey, owner: proposalId)
         entry.envelopeKey = key
         entry.proposal = proposal
         entry.awaitingRevision = false
@@ -590,6 +882,8 @@ public final class PendingProposalRegistry: @unchecked Sendable {
         entry.pendingInterim = nil
         entry.agentPayload = nil
         entry.revisionResults = results
+        if let attachmentBatch { entry.attachmentBatches.append(attachmentBatch) }
+        entry.proposedAttachments = proposal.attachments
         envelopeIndex[key] = proposalId
         entries[proposalId] = entry
         let handler = revisionHandler
@@ -598,6 +892,44 @@ public final class PendingProposalRegistry: @unchecked Sendable {
     }
 
     // MARK: - Private
+
+    private static func envelopeKey(for proposal: SendProposal) -> String {
+        let envelope = envelopeKey(
+            to: proposal.to,
+            cc: proposal.cc,
+            bcc: proposal.bcc,
+            sender: proposal.sender,
+            subject: proposal.subject
+        )
+        guard !proposal.attachments.isEmpty else { return envelope }
+        let files = proposal.attachments.map {
+            $0.sha256 + ":" + Data($0.displayName.utf8).base64EncodedString()
+        }.sorted()
+        return envelope + "\u{1f}attachments:" + files.joined(separator: ",")
+    }
+
+    /// All index ownership checks and moves happen while holding `lock`.
+    private func envelopeErrorLocked(key: String, owner: String) -> PendingProposalEnvelopeError? {
+        if let terminal = envelopeTerminalIndex[key], terminalIsRetainedLocked(terminal) {
+            return terminal.uncertain
+                ? .deliveryUnknown(proposalId: terminal.proposalId)
+                : .alreadySent(proposalId: terminal.proposalId)
+        }
+        if let existing = envelopeIndex[key], existing != owner {
+            return .conflict(proposalId: existing)
+        }
+        return nil
+    }
+
+    private func removeEnvelopeIndexLocked(key: String, owner: String) {
+        if envelopeIndex[key] == owner {
+            envelopeIndex[key] = nil
+        }
+    }
+
+    private func terminalIsRetainedLocked(_ terminal: TerminalEnvelope) -> Bool {
+        terminal.retainUntil > now() || entries[terminal.proposalId]?.deliveryPhase == .inFlight
+    }
 
     private func softTimeout(id: String, waiterID: UUID) {
         lock.lock()
@@ -616,7 +948,14 @@ public final class PendingProposalRegistry: @unchecked Sendable {
             waiter.continuation.resume(returning: .expired)
             return
         }
-        if let interim = entry.pendingInterim {
+        if entry.deliveryPhase == .uncertain {
+            let waiter = entry.waiters.remove(at: idx)
+            entries[id] = entry
+            lock.unlock()
+            waiter.continuation.resume(returning: .unknown)
+            return
+        }
+        if entry.deliveryPhase == .idle, let interim = entry.pendingInterim {
             entry.pendingInterim = nil
             let waiter = entry.waiters.remove(at: idx)
             entries[id] = entry
@@ -624,16 +963,18 @@ public final class PendingProposalRegistry: @unchecked Sendable {
             waiter.continuation.resume(returning: .decided(interim))
             return
         }
-        if let decision = entry.decision {
+        if entry.deliveryPhase != .inFlight, let decision = entry.decision {
             let waiter = entry.waiters.remove(at: idx)
             entries[id] = entry
             lock.unlock()
             waiter.continuation.resume(returning: .decided(decision))
             return
         }
-        if entry.expiresAt <= now() {
+        if entry.deliveryPhase == .idle && entry.expiresAt <= now() {
             lock.unlock()
             expire(id: id)
+            // Expiry can lose a race to a claim. Always complete this soft wait.
+            softTimeout(id: id, waiterID: waiterID)
             return
         }
         let waiter = entry.waiters.remove(at: idx)
@@ -644,24 +985,22 @@ public final class PendingProposalRegistry: @unchecked Sendable {
 
     private func expire(id: String) {
         lock.lock()
-        guard var entry = entries[id], !entry.expired, entry.decision == nil else {
+        guard var entry = entries[id], !entry.expired, entry.decision == nil,
+              entry.deliveryPhase == .idle, entry.expiresAt <= now() else {
             lock.unlock()
             return
-        }
-        // Drop an in-flight confirm handoff so a late AppleScript completion cannot mark success.
-        if entry.deliveryPhase == .inFlight {
-            entry.deliveryPhase = .idle
         }
         entry.expired = true
         entry.terminalAt = now()
         let waiters = entry.waiters
         entry.waiters = []
-        envelopeIndex[entry.envelopeKey] = nil
+        removeEnvelopeIndexLocked(key: entry.envelopeKey, owner: id)
         entries[id] = entry
         cancelExpiryTaskLocked(id: id)
         let handler = expirationHandler
         lock.unlock()
 
+        for batch in entry.attachmentBatches { try? batch.cleanup() }
         for waiter in waiters {
             waiter.continuation.resume(returning: .expired)
         }
@@ -689,12 +1028,27 @@ public final class PendingProposalRegistry: @unchecked Sendable {
         expiryTasks[id] = nil
     }
 
-    private func scheduleTerminalCleanup(id: String) {
+    private func scheduleTerminalCleanup(
+        id: String,
+        delay: TimeInterval = PendingProposalRegistry.terminalRetentionSeconds
+    ) {
         Task { [weak self] in
-            let ns = UInt64(Self.terminalRetentionSeconds * 1_000_000_000)
+            let ns = UInt64(delay * 1_000_000_000)
             try? await Task.sleep(nanoseconds: ns)
             self?.sweepTerminal()
             _ = id
+        }
+    }
+
+    /// Mail may read files after an Apple Event returns; retain handoff copies for 24 hours.
+    private static func scheduleAttachmentCleanup(_ batches: [StagedMailAttachments]) {
+        guard !batches.isEmpty else { return }
+        for batch in batches {
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: batch.directory)
+        }
+        Task.detached {
+            try? await Task.sleep(nanoseconds: 86_400_000_000_000)
+            for batch in batches { try? batch.cleanup() }
         }
     }
 
@@ -704,7 +1058,11 @@ public final class PendingProposalRegistry: @unchecked Sendable {
         let stale = entries.values
             .filter { entry in
                 guard let terminalAt = entry.terminalAt else { return false }
-                return terminalAt <= cutoff
+                if entry.deliveryPhase == .uncertain,
+                   let terminal = envelopeTerminalIndex[entry.envelopeKey],
+                   terminal.proposalId == entry.proposalId,
+                   terminalIsRetainedLocked(terminal) { return false }
+                return entry.deliveryPhase != .inFlight && terminalAt <= cutoff
             }
             .map(\.proposalId)
         for id in stale {
@@ -716,8 +1074,7 @@ public final class PendingProposalRegistry: @unchecked Sendable {
 
     private func sweepEnvelopeTerminals() {
         lock.lock()
-        let instant = now()
-        for (key, terminal) in envelopeTerminalIndex where terminal.retainUntil <= instant {
+        for (key, terminal) in envelopeTerminalIndex where !terminalIsRetainedLocked(terminal) {
             envelopeTerminalIndex[key] = nil
         }
         lock.unlock()

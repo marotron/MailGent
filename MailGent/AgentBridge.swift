@@ -36,6 +36,7 @@ final class AgentBridge {
     let ledger = DraftLedger()
     let conditionalAccessPrompt = ConditionalAccessPromptCoordinator()
     let attachmentContentAskCache = AttachmentContentAskCache()
+    private let attachmentAccess = AttachmentAccessController()
     let fieldAskDecisionCache: FieldAskDecisionCache
     /// askIds with a detached present Task in flight (before the window is registered).
     private var presentingAskIDs = Set<String>()
@@ -196,6 +197,7 @@ final class AgentBridge {
         audit = AuditLog(fileURL: AgentBridge.auditFileURL)
         fieldAskDecisionCache = FieldAskDecisionCache(fileURL: AgentBridge.askDecisionsFileURL)
         pairing = Pairing(audit: audit)
+        MailAttachmentStager.sweepStaleBatches()
         audit.policy = MailGentPreferences.auditRetention
         audit.onChange = { [weak self] in
             Task { @MainActor in
@@ -372,6 +374,7 @@ final class AgentBridge {
             )
             pairedAgents.append(row)
             selectedAgentID = row.id
+            refreshAttachmentAccess()
             persistPairing()
             persistGrants(reason: .pair)
             refreshGrantRows()
@@ -926,6 +929,19 @@ final class AgentBridge {
         makeLoopbackHost().setAgentMayProposeSend(MailGentPreferences.agentMayProposeSend)
     }
 
+    func refreshAttachmentAccess() {
+        guard let host = loopbackHost else { return }
+        do {
+            try attachmentAccess.refresh(
+                preferences: AttachmentAccessPreferences(),
+                pairedAgentIDs: Set(pairedAgents.map(\.id)),
+                setPermissions: host.setAttachmentPermissions
+            )
+        } catch {
+            MailGentLog.trace("attachment access disabled: \(error)")
+        }
+    }
+
     func applyLogAwaitProposeSendSoftWaits() {
         makeLoopbackHost().setLogAwaitProposeSendSoftWaits(
             MailGentPreferences.logAwaitProposeSendSoftWaits
@@ -1085,46 +1101,23 @@ final class AgentBridge {
                         opener.open(original)
                     }
                 },
-                handoffSend: { proposal in
-                    let registry = host.pendingProposals
-                    guard registry.claimDelivery(id: proposal.id) else {
-                        if registry.isDeliverySucceeded(id: proposal.id) {
-                            return nil
+                handoff: { [weak self] proposal, mode, payload in
+                    if !proposal.attachments.isEmpty {
+                        guard let agentID = host.pendingProposals.agentID(for: proposal.id),
+                              let paired = self?.pairedAgents.first(where: { $0.id == agentID }),
+                              host.attachmentRoots(for: paired.pairedAgent) != nil else {
+                            return "Attachment access was revoked. No handoff was attempted."
                         }
-                        return "Delivery already in progress for this proposal."
                     }
-                    guard proposal.canDeliverSecretConstants else {
-                        registry.releaseDeliveryClaim(id: proposal.id)
-                        let names = proposal.secretConstantMissing.map {
-                            SecretConstantPlaceholders.token(for: $0)
-                        }
-                            .joined(separator: ", ")
-                        return names.isEmpty
-                            ? "Unknown secret constants in this message."
-                            : "Unknown secret constants: \(names)"
-                    }
-                    guard let sender = host.readMailOutgoingSender() else {
-                        registry.releaseDeliveryClaim(id: proposal.id)
-                        return "Mail outgoing sender is not bound."
-                    }
-                    do {
-                        try sender.deliver(proposal, mode: .send)
-                        registry.markDeliverySucceeded(id: proposal.id)
-                        return nil
-                    } catch {
-                        registry.releaseDeliveryClaim(id: proposal.id)
-                        return (error as? MailOutgoingError)?.description
-                            ?? String(describing: error)
-                    }
+                    return SendProposalHandoffExecutor.deliver(
+                        proposal,
+                        mode: mode,
+                        registry: host.pendingProposals,
+                        sender: host.readMailOutgoingSender(),
+                        payload: payload
+                    )
                 },
                 edit: editLaunch,
-                onStageSend: { delivered, payload in
-                    host.pendingProposals.updateDraft(id: delivered.id, proposal: delivered)
-                    host.pendingProposals.stagePayload(id: delivered.id, payload: payload)
-                },
-                onStageOpen: { delivered in
-                    host.pendingProposals.updateDraft(id: delivered.id, proposal: delivered)
-                },
                 onInterim: { decision, payload in
                     host.pendingProposals.publishInterim(
                         id: proposal.id,
@@ -1135,6 +1128,7 @@ final class AgentBridge {
             )
         }
         loopbackHost = host
+        refreshAttachmentAccess()
         return host
     }
 
@@ -1206,6 +1200,7 @@ final class AgentBridge {
         grants.revokeAll(agentID: agentID)
         fieldAskDecisionCache.removeAll(forAgentID: agentID)
         pairedAgents.remove(at: index)
+        refreshAttachmentAccess()
 
         if selectedAgentID == agentID {
             selectedAgentID = pairedAgents.first?.id
@@ -2093,4 +2088,47 @@ private final class CompanionProposeSendMailFetcher: ProposeSendMailFetching, @u
 
 private struct EmptyVaultReader: ProposeSendVaultReading {
     func readVaultFile(relativePath: String) -> String? { nil }
+}
+
+/// One claimed handoff, shared by Send and Open in Mail.
+enum SendProposalHandoffExecutor {
+    static func deliver(
+        _ proposal: SendProposal,
+        mode: MailOutgoingMode,
+        registry: PendingProposalRegistry,
+        sender: (any MailOutgoingSending)?,
+        payload: ProposalAgentPayload? = nil
+    ) -> String? {
+        guard case .success = registry.claimDelivery(id: proposal.id, approvedProposal: proposal, payload: payload) else {
+            return "This proposal cannot be handed off. It may have expired or conflict with another proposal."
+        }
+        guard proposal.canDeliverSecretConstants else {
+            registry.releaseDeliveryClaim(id: proposal.id)
+            let names = proposal.secretConstantMissing.map { SecretConstantPlaceholders.token(for: $0) }
+                .joined(separator: ", ")
+            return names.isEmpty ? "Unknown secret constants in this message." : "Unknown secret constants: \(names)"
+        }
+        do {
+            try proposal.verifyAttachments()
+        } catch {
+            registry.releaseDeliveryClaim(id: proposal.id)
+            return "Attachment changed. The approved copy no longer matches. Ask the agent to propose again."
+        }
+        guard let sender else {
+            registry.releaseDeliveryClaim(id: proposal.id)
+            return "Mail outgoing sender is not bound."
+        }
+        do {
+            try sender.deliver(proposal, mode: mode)
+            registry.markDeliverySucceeded(id: proposal.id)
+            guard registry.isDeliverySucceeded(id: proposal.id) else {
+                return "The request expired during handoff. Check Apple Mail; the handoff may have completed."
+            }
+            return nil
+        } catch {
+            registry.markDeliveryUncertain(id: proposal.id)
+            let detail = (error as? MailOutgoingError)?.description ?? String(describing: error)
+            return "\(detail) Check Apple Mail before trying again; the handoff may have completed."
+        }
+    }
 }

@@ -17,6 +17,9 @@ public final class LoopbackHost: @unchecked Sendable {
     private var agentMayOpenInMail = false
     /// Off by default — agents may call MCP `propose_send` only when the companion enables it.
     private var agentMayProposeSend = false
+    /// Both the agent and at least one root must be explicitly permitted.
+    private var attachmentAgentIDs: Set<String> = []
+    private var attachmentAllowedRoots: [String] = []
     /// Off by default — optional `propose_send` `context` thread is ignored until Settings Experimental enables it.
     private var proposeSendContextExperimental = false
     /// Off by default — `list_accounts` / `propose_send` sender catalog omit empty-placement identities.
@@ -95,6 +98,24 @@ public final class LoopbackHost: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return agentMayProposeSend
+    }
+
+    /// Atomically replace the local attachment policy. Empty sets deny access.
+    public func setAttachmentPermissions(agentIDs: Set<String>, allowedRoots: [String]) {
+        lock.lock()
+        attachmentAgentIDs = agentIDs
+        attachmentAllowedRoots = allowedRoots
+        lock.unlock()
+    }
+
+    /// Returns permitted roots only for a locally paired, explicitly opted-in agent.
+    public func attachmentRoots(for agent: PairedAgent) -> [String]? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard agent.trustClass == .machineLocal,
+              attachmentAgentIDs.contains(agent.id),
+              !attachmentAllowedRoots.isEmpty else { return nil }
+        return attachmentAllowedRoots
     }
 
     public func readProposeSendContextExperimental() -> Bool {

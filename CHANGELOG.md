@@ -8,6 +8,16 @@ Release section headings use semver only (`## [0.4.0]`). **alpha** stays in READ
 
 ## [Unreleased]
 
+### Added
+
+- Attachment review: the send confirmation shows **Attachments · N** beneath the message, with each file’s name, size, original path, **Preview**, and a remove button; **Send** and **Open in Mail** wait for verification, and the strip warns that Apple Mail may use Mail Drop. Settings → General adds **Allow attachments from**, **Add folder…**, and per-agent **Allow attachments** switches, all off until configured.
+
+### Fixed
+
+- **Open in Mail** now opens a compose window with the approved attachments and recipients. The send confirmation shows **Handed to Apple Mail**, dims the message and offers **Done** instead of **Send** and **Open in Mail**. If Mail does not show the compose window, the confirmation instead shows **Apple Mail handoff failed**, asks you to check Drafts and offers **Close**; the agent receives `delivery_unknown` rather than a successful handoff.
+- MCP `await_propose_send` rejects another agent’s proposal ID without consuming its pending response. A conflicting proposal no longer instructs that agent to await it.
+- If an Apple Mail handoff fails with an uncertain result, `await_propose_send` reports `delivery_unknown` and blocks automatic retries while the duplicate guard is retained.
+
 ## [0.25.3] - 2026-12-02
 
 ### Added

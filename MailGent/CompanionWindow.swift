@@ -83,8 +83,8 @@ final class DetachedWindowHost: NSObject, NSWindowDelegate {
         record.window.title = edit.windowTitle
     }
 
-    /// Runs AppleScript send while the confirm stays open. Returns nil on success, else error copy.
-    typealias SendProposalHandoff = @MainActor @Sendable (SendProposal) async -> String?
+    /// Runs the selected Apple Mail handoff while the confirm stays open.
+    typealias SendProposalHandoff = @MainActor @Sendable (SendProposal, MailOutgoingMode, ProposalAgentPayload?) async -> String?
 
     private var asks: [String: AskRecord] = [:]
     private var sendProposals: [String: SendProposalRecord] = [:]
@@ -342,14 +342,12 @@ final class DetachedWindowHost: NSObject, NSWindowDelegate {
         expiresAt: Date,
         resolvedContext: ProposeSendResolvedContext? = nil,
         onOpenContextOriginal: @escaping (ContextThreadOriginal) -> Void = { _ in },
-        handoffSend: SendProposalHandoff? = nil,
+        handoff: SendProposalHandoff? = nil,
         edit: SendProposalEditLaunch? = nil,
-        onStageSend: ((SendProposal, ProposalAgentPayload) -> Void)? = nil,
-        onStageOpen: ((SendProposal) -> Void)? = nil,
         onInterim: ((SendProposalDecision, ProposalAgentPayload) -> Void)? = nil
     ) async -> SendProposalDecision {
         await withCheckedContinuation { continuation in
-            let model = SendProposalConfirmModel()
+            let model = SendProposalConfirmModel(proposal: proposal)
             let editModel: SendProposalEditModel?
             let root: AnyView
             if let edit {
@@ -364,21 +362,17 @@ final class DetachedWindowHost: NSObject, NSWindowDelegate {
                 root = AnyView(
                     SendProposalEditDialog(
                         model: experimental,
+                        attachmentReview: experimental.attachmentReview,
                         shortcut: edit.shortcut,
                         notePresets: edit.notePresets,
                         onSend: { [weak self] delivered, payload in
-                            onStageSend?(delivered, payload)
-                            self?.beginSendHandoff(id: delivered.id, proposal: delivered, handoff: handoffSend)
+                            self?.beginSendHandoff(id: delivered.id, proposal: delivered, mode: .send, handoff: handoff, payload: payload)
                         },
                         onOpenInMail: { [weak self] delivered in
-                            onStageOpen?(delivered)
-                            self?.finishSendProposal(id: delivered.id, decision: .openInMail)
+                            self?.beginSendHandoff(id: delivered.id, proposal: delivered, mode: .visibleCompose, handoff: handoff)
                         },
                         onCancel: { [weak self] in
                             self?.finishSendProposal(id: proposal.id, decision: .cancel)
-                        },
-                        onRetry: { [weak self] delivered in
-                            self?.beginSendHandoff(id: delivered.id, proposal: delivered, handoff: handoffSend)
                         },
                         onDone: { [weak self] in
                             self?.dismissSendProposalWindow(id: proposal.id)
@@ -394,19 +388,19 @@ final class DetachedWindowHost: NSObject, NSWindowDelegate {
                 root = AnyView(
                     SendProposalPromptDialog(
                         model: model,
+                        attachmentReview: model.attachmentReview,
                         proposal: proposal,
                         resolvedContext: resolvedContext,
                         onSend: { [weak self] in
-                            self?.beginSendHandoff(id: proposal.id, proposal: proposal, handoff: handoffSend)
+                            let delivered = model.deliveredProposal(proposal)
+                            self?.beginSendHandoff(id: proposal.id, proposal: delivered, mode: .send, handoff: handoff)
                         },
                         onOpenInMail: { [weak self] in
-                            self?.finishSendProposal(id: proposal.id, decision: .openInMail)
+                            let delivered = model.deliveredProposal(proposal)
+                            self?.beginSendHandoff(id: proposal.id, proposal: delivered, mode: .visibleCompose, handoff: handoff)
                         },
                         onCancel: { [weak self] in
                             self?.finishSendProposal(id: proposal.id, decision: .cancel)
-                        },
-                        onRetry: { [weak self] in
-                            self?.beginSendHandoff(id: proposal.id, proposal: proposal, handoff: handoffSend)
                         },
                         onDone: { [weak self] in
                             self?.dismissSendProposalWindow(id: proposal.id)
@@ -769,20 +763,24 @@ final class DetachedWindowHost: NSObject, NSWindowDelegate {
     private func beginSendHandoff(
         id: String,
         proposal: SendProposal,
-        handoff: SendProposalHandoff?
+        mode: MailOutgoingMode,
+        handoff: SendProposalHandoff?,
+        payload: ProposalAgentPayload? = nil
     ) {
         guard let record = sendProposals[id], !record.decisionReported else { return }
-        if case .sending = record.model.phase { return }
+        guard record.model.isReview else { return }
         record.handoffTask?.cancel()
+        record.model.handoffMode = mode
+        record.editModel?.handoffMode = mode
         record.model.phase = .sending
         record.editModel?.phase = .sending
         record.window.title = record.editModel?.windowTitle ?? record.model.windowTitle
         hideHardWaitExpiryTitlebar(on: record.window)
-        let handoffSend = handoff
         record.handoffTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
             let errorMessage: String?
-            if let handoffSend {
-                errorMessage = await handoffSend(proposal)
+            if let handoff {
+                errorMessage = await handoff(proposal, mode, payload)
             } else {
                 errorMessage = "Mail outgoing sender is not bound."
             }
@@ -804,7 +802,7 @@ final class DetachedWindowHost: NSObject, NSWindowDelegate {
             live.editModel?.phase = .handedOff
             live.window.title = live.editModel?.windowTitle ?? live.model.windowTitle
             live.handoffTask = nil
-            self.reportSendProposalDecision(id: id, decision: .send)
+            self.reportSendProposalDecision(id: id, decision: mode == .send ? .send : .openInMail)
         }
     }
 
@@ -835,6 +833,8 @@ final class DetachedWindowHost: NSObject, NSWindowDelegate {
 
     private func finishSendProposal(id: String, decision: SendProposalDecision) {
         guard let record = sendProposals[id] else { return }
+        // Closing cannot cancel an Apple Event that may already have reached Mail.
+        if case .sending = record.model.phase { return }
         if record.decisionReported {
             // Already handed off successfully — traffic-light / Close only dismisses.
             if decision == .cancel || decision == .send {

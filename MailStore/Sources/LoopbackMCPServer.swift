@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct LoopbackMCPRequest: Sendable {
@@ -156,9 +157,14 @@ public struct LoopbackMCPServer {
                        kind != .awaitProposeSend,
                        kind != .awaitAsk
                     {
+                        var auditArguments = arguments
+                        // Agent-supplied local paths are not Access Log data.
+                        if auditArguments.removeValue(forKey: "attachments") != nil {
+                            auditArguments["attachments"] = "[redacted]"
+                        }
                         host.audit?.updateLast(
                             kind: kind,
-                            requestSummary: AuditJSON.json(arguments),
+                            requestSummary: AuditJSON.json(auditArguments),
                             responseSummary: Self.auditResponseSummary(kind: kind, toolText: text)
                         )
                     }
@@ -302,7 +308,8 @@ public struct LoopbackMCPServer {
             let body = arguments["body"] as? String ?? ""
             let agent = try host.authenticate(credential)
             try validateSecretConstantInsert(body: body, agentID: agent.id)
-            let version = host.ledger.create(body: body)
+            let batch = try stageDraftAttachments(arguments["attachments"], agent: agent)
+            let version = host.ledger.create(body: body, agentID: agent.id, stagedAttachments: batch)
             host.audit?.append(
                 AuditEntry(
                     kind: .createDraft,
@@ -326,7 +333,20 @@ public struct LoopbackMCPServer {
             let started = Date()
             let agent = try host.authenticate(credential)
             try validateSecretConstantInsert(body: body, agentID: agent.id)
-            let version = try host.ledger.update(draftID: draftID, body: body)
+            guard host.ledger.isOwned(draftID: draftID, by: agent.id) else {
+                throw DraftLedgerError.notFound
+            }
+            let batch = try stageDraftAttachments(arguments["attachments"], agent: agent)
+            let version: DraftVersion
+            do {
+                version = try host.ledger.update(
+                    draftID: draftID, body: body, agentID: agent.id,
+                    stagedAttachments: batch, replaceAttachments: arguments["attachments"] != nil
+                )
+            } catch {
+                try? batch?.cleanup()
+                throw error
+            }
             host.audit?.append(
                 AuditEntry(
                     kind: .updateDraft,
@@ -359,6 +379,59 @@ public struct LoopbackMCPServer {
         default:
             throw CallError.unknownTool
         }
+    }
+
+    /// Drafts retain immutable local snapshots in memory; no upload or Mail handoff occurs here.
+    private func stageDraftAttachments(_ value: Any?, agent: PairedAgent) throws -> StagedMailAttachments? {
+        guard let value else { return nil }
+        guard let roots = host.attachmentRoots(for: agent) else { throw CallError.attachmentsNotAllowed }
+        let files = try Self.attachmentInputs(value)
+        guard !files.isEmpty else { return nil }
+        do {
+            return try MailAttachmentStager(allowedRoots: roots).stage(files: files)
+        } catch {
+            // Staging errors and underlying filesystem errors must not expose local paths.
+            throw CallError.attachmentStagingFailed
+        }
+    }
+
+    private static func attachmentInputs(_ value: Any) throws -> [MailAttachmentInput] {
+        guard let items = value as? [Any] else { throw CallError.invalidAttachments }
+        var files: [MailAttachmentInput] = []
+        for item in items {
+            if let path = item as? String {
+                files.append(MailAttachmentInput(path: path))
+            } else if let object = item as? [String: Any] {
+                guard Set(object.keys).isSubset(of: ["path", "filename", "mimeType"]),
+                      let path = object["path"] as? String,
+                      object["filename"] == nil || object["filename"] is String,
+                      object["mimeType"] == nil || object["mimeType"] is String else {
+                    throw CallError.invalidAttachments
+                }
+                files.append(MailAttachmentInput(
+                    path: path, filename: object["filename"] as? String, mimeType: object["mimeType"] as? String
+                ))
+            } else {
+                throw CallError.invalidAttachments
+            }
+        }
+        return files
+    }
+
+    private static func attachmentFailureMessage(_ error: Error, files: [MailAttachmentInput]) -> String {
+        let code: String
+        switch error as? MailAttachmentStagingError {
+        case .invalidPath: code = "attachment_invalid_path"
+        case .outsideAllowedRoots: code = "attachment_outside_allowed_roots"
+        case .unsupportedFile, .executableContent: code = "attachment_blocked_type"
+        case .tooManyFiles: code = "attachments_too_many"
+        case .tooLarge: code = "attachments_total_too_large"
+        case .ioFailure: code = "attachment_not_found_or_unreadable"
+        case .verificationFailed: code = "attachment_changed"
+        case nil: code = "attachment_preparation_failed"
+        }
+        let filename = files.count == 1 ? URL(fileURLWithPath: files[0].path).lastPathComponent : ""
+        return filename.isEmpty ? code : "\(code): \(filename)"
     }
 
     private func openInMail(arguments: [String: Any], credential: String?) async throws -> String {
@@ -477,6 +550,14 @@ public struct LoopbackMCPServer {
 
     private func proposeSend(arguments: [String: Any], credential: String?) async throws -> String {
         let agent = try host.authenticate(credential)
+        let requestedFiles = try arguments["attachments"].map(Self.attachmentInputs)
+        let attachmentRoots: [String]?
+        if requestedFiles != nil {
+            guard let roots = host.attachmentRoots(for: agent) else { throw CallError.attachmentsNotAllowed }
+            attachmentRoots = roots
+        } else {
+            attachmentRoots = nil
+        }
         guard let to = Self.stringListArgument(arguments["to"]), !to.isEmpty else {
             throw CallError.badArguments
         }
@@ -520,7 +601,25 @@ public struct LoopbackMCPServer {
         } else {
             ambiguousAwaitingRevisionIDs = []
         }
+        if let revisesId, !revisesId.isEmpty,
+           host.pendingProposals.agentID(for: revisesId) != agent.id {
+            throw CallError.unknownProposal
+        }
         let previous = revisesId.flatMap { host.pendingProposals.proposal(id: $0) }
+        var revisionBatch: StagedMailAttachments?
+        var revisionBatchAccepted = false
+        defer { if !revisionBatchAccepted { try? revisionBatch?.cleanup() } }
+        if previous != nil, let files = requestedFiles, !files.isEmpty, let roots = attachmentRoots {
+            guard host.readAgentMayProposeSend() else { throw CallError.proposeSendDenied }
+            do {
+                revisionBatch = try MailAttachmentStager(allowedRoots: roots).stage(files: files)
+            } catch {
+                throw CallError.attachmentStagingFailed
+            }
+            guard host.readAgentMayProposeSend(), host.attachmentRoots(for: agent) == roots else {
+                throw CallError.attachmentsNotAllowed
+            }
+        }
         let resolvedBody = resolveSecretConstantsForHuman(body: body)
         let proposal = SendProposal(
             id: (revisesId?.isEmpty == false) ? revisesId! : UUID().uuidString,
@@ -534,7 +633,8 @@ public struct LoopbackMCPServer {
             context: context ?? previous?.context,
             secretConstantSpans: resolvedBody.spans,
             secretConstantMissing: resolvedBody.missing,
-            tokenizedBody: body
+            tokenizedBody: body,
+            attachments: requestedFiles == nil ? (previous?.attachments ?? []) : (revisionBatch?.attachments ?? [])
         )
         var requestFields: [String: Any] = [
             "to": to,
@@ -545,6 +645,13 @@ public struct LoopbackMCPServer {
         if !bcc.isEmpty { requestFields["bcc"] = bcc }
         if let sender = proposal.sender { requestFields["sender"] = sender }
         if context != nil { requestFields["context"] = true }
+        if let requestedFiles {
+            requestFields["attachments"] = requestedFiles.map { file in
+                var item = ["path": file.path]
+                if let filename = file.filename { item["filename"] = filename }
+                return item
+            }
+        }
         let request = AuditJSON.request(requestFields)
         let started = Date()
         let detail = "\(subject) → \(to.joined(separator: ", "))"
@@ -621,8 +728,10 @@ public struct LoopbackMCPServer {
                     agentID: agent.id,
                     proposalId: revisesId,
                     proposal: proposal,
-                    results: results
+                    results: results,
+                    attachmentBatch: revisionBatch
                 )
+                revisionBatchAccepted = true
             } catch let error as ProposalRevisionApplyError {
                 let call = CallError.revisionRejected(Self.revisionFailure(error))
                 recordProposeSendFailure(
@@ -667,8 +776,25 @@ public struct LoopbackMCPServer {
             throw CallError.prompterNotBound
         }
 
-        let submit = host.pendingProposals.submit(agentID: agent.id, proposal: proposal)
+        let preparationKey: String?
+        if let files = requestedFiles, !files.isEmpty {
+            let encoded = try JSONEncoder().encode(files.map { [$0.path, $0.filename ?? "", $0.mimeType ?? ""] })
+            preparationKey = SHA256.hash(data: encoded).map { String(format: "%02x", $0) }.joined()
+        } else {
+            preparationKey = nil
+        }
+        let submit = host.pendingProposals.submit(
+            agentID: agent.id, proposal: proposal, preparationKey: preparationKey
+        )
         switch submit {
+        case let .deliveryUnknown(proposalId, _):
+            let payload: [String: Any] = [
+                "status": "delivery_unknown",
+                "proposalId": proposalId,
+                "message": "A previous handoff may have completed. Check Apple Mail before retrying."
+            ]
+            return try jsonString(payload)
+
         case let .alreadySent(proposalId, stored):
             var payload: [String: Any] = [
                 "status": "already_sent",
@@ -700,7 +826,7 @@ public struct LoopbackMCPServer {
                 "agentName": agentName,
                 "expiresAt": Self.iso8601(expiresAt),
                 "message":
-                    "Another agent already has an open confirm for this envelope (\(agentName)). Await that proposalId or wait for it to finish — do not open a second window."
+                    "Another agent already has an open confirm for this envelope (\(agentName)). Wait for it to finish — do not open a second window."
             ]
             host.audit?.append(
                 AuditEntry(
@@ -721,8 +847,59 @@ public struct LoopbackMCPServer {
             let audit = host.audit
             let auditAgent = agent
             let auditDetail = detail
+            let host = host
             Task {
-                let decision = await prompter(stored)
+                var ready = stored
+                if let files = requestedFiles, !files.isEmpty, let roots = attachmentRoots {
+                    do {
+                        let batch = try await Task.detached {
+                            try MailAttachmentStager(allowedRoots: roots).stage(files: files)
+                        }.value
+                        guard host.readAgentMayProposeSend(), host.attachmentRoots(for: auditAgent) == roots else {
+                            try? batch.cleanup()
+                            let message = "Attachment permission changed during preparation."
+                            registry.failAttachmentPreparation(id: proposalId, message: message)
+                            audit?.append(AuditEntry(
+                                kind: .proposeSend, agentID: auditAgent.id, agentName: auditAgent.name,
+                                detail: "attachment preparation failed · \(auditDetail)", at: Date(), finishedAt: Date(),
+                                requestSummary: AuditJSON.request(["proposalId": proposalId]),
+                                responseSummary: AuditJSON.json(["error": message]), outcome: .error(message)
+                            ))
+                            return
+                        }
+                        ready = stored.replacingAttachments(batch.attachments)
+                        guard registry.finishAttachmentPreparation(id: proposalId, proposal: ready, batch: batch) else {
+                            try? batch.cleanup()
+                            return
+                        }
+                        audit?.append(AuditEntry(
+                            kind: .proposeSend,
+                            agentID: auditAgent.id,
+                            agentName: auditAgent.name,
+                            detail: "attachments prepared · \(auditDetail)",
+                            at: Date(),
+                            finishedAt: Date(),
+                            requestSummary: AuditJSON.request(["proposalId": proposalId]),
+                            responseSummary: AuditJSON.json([
+                                "attachments": ready.attachments.map {
+                                    ["filename": $0.displayName, "path": $0.originalPath,
+                                     "sizeBytes": $0.byteCount, "sha256": $0.sha256] as [String: Any]
+                                }
+                            ])
+                        ))
+                    } catch {
+                        let message = Self.attachmentFailureMessage(error, files: files)
+                        registry.failAttachmentPreparation(id: proposalId, message: message)
+                        audit?.append(AuditEntry(
+                            kind: .proposeSend, agentID: auditAgent.id, agentName: auditAgent.name,
+                            detail: "attachment preparation failed · \(auditDetail)", at: Date(), finishedAt: Date(),
+                            requestSummary: AuditJSON.request(["proposalId": proposalId]),
+                            responseSummary: AuditJSON.json(["error": message]), outcome: .error(message)
+                        ))
+                        return
+                    }
+                }
+                let decision = await prompter(ready)
                 if registry.resolve(id: proposalId, decision: decision) {
                     let payload = Self.outcomePayload(
                         decision,
@@ -758,18 +935,19 @@ public struct LoopbackMCPServer {
                 }
             }
             let payload: [String: Any] = [
-                "status": "awaiting_user",
+                "status": preparationKey == nil ? "awaiting_user" : "preparing_attachments",
                 "proposalId": proposalId,
                 "expiresAt": Self.iso8601(expiresAt),
-                "message":
-                    "Waiting for human confirmation. Call await_propose_send with this proposalId; do not bare re-propose the same envelope (to/cc/bcc/sender/subject)."
+                "message": preparationKey == nil
+                    ? "Waiting for human confirmation. Call await_propose_send with this proposalId; do not bare re-propose the same envelope."
+                    : "Preparing attachments. Call await_propose_send with this proposalId."
             ]
             host.audit?.append(
                 AuditEntry(
                     kind: .proposeSend,
                     agentID: agent.id,
                     agentName: agent.name,
-                    detail: "awaiting_user · \(detail)",
+                    detail: "\(preparationKey == nil ? "awaiting_user" : "preparing_attachments") · \(detail)",
                     at: started,
                     finishedAt: Date(),
                     requestSummary: request,
@@ -779,8 +957,9 @@ public struct LoopbackMCPServer {
             return try jsonString(payload)
 
         case let .deduped(proposalId, expiresAt, _):
+            let preparing = host.pendingProposals.attachmentPreparationState(id: proposalId).preparing
             let payload: [String: Any] = [
-                "status": "awaiting_user",
+                "status": preparing ? "preparing_attachments" : "awaiting_user",
                 "proposalId": proposalId,
                 "expiresAt": Self.iso8601(expiresAt),
                 "message":
@@ -825,9 +1004,27 @@ public struct LoopbackMCPServer {
             "timeout": softRaw
         ])
 
+        guard host.pendingProposals.agentID(for: proposalId) == agent.id else {
+            recordProposeSendFailure(
+                kind: .awaitProposeSend,
+                agent: agent,
+                started: started,
+                request: request,
+                detail: proposalId,
+                error: .unknownProposal
+            )
+            throw CallError.unknownProposal
+        }
         let result = await host.pendingProposals.awaitDecision(id: proposalId, softTimeout: softRaw)
         switch result {
         case .unknown:
+            if host.pendingProposals.isDeliveryUncertain(id: proposalId) {
+                return try jsonString([
+                    "status": "delivery_unknown",
+                    "proposalId": proposalId,
+                    "message": "Apple Mail may have completed the handoff. Check Mail before retrying."
+                ])
+            }
             recordProposeSendFailure(
                 kind: .awaitProposeSend,
                 agent: agent,
@@ -838,13 +1035,52 @@ public struct LoopbackMCPServer {
             )
             throw CallError.unknownProposal
         case .stillAwaiting:
+            let preparation = host.pendingProposals.attachmentPreparationState(id: proposalId)
+            if let error = preparation.error {
+                return try jsonString([
+                    "status": "attachment_preparation_failed",
+                    "proposalId": proposalId,
+                    "message": error
+                ])
+            }
+            if let status = preparation.status, let reference = preparation.reference {
+                var payload: [String: Any] = [
+                    "status": status,
+                    "proposalId": reference
+                ]
+                switch status {
+                case "deduped":
+                    payload["message"] = "These attachments match an existing proposal. Await the returned proposalId."
+                case "conflict":
+                    payload["message"] = "Another agent owns this proposal. Wait for it to finish."
+                case "already_sent":
+                    payload["outcome"] = "send"
+                    payload["message"] = "This proposal was already handed to Apple Mail; do not send again."
+                default:
+                    payload["message"] = "The handoff may have completed. Check Apple Mail before retrying."
+                }
+                return try jsonString(payload)
+            }
+            if preparation.preparing {
+                return try jsonString([
+                    "status": "preparing_attachments",
+                    "proposalId": proposalId,
+                    "message": "Preparing local attachment snapshots."
+                ])
+            }
+            let handingOff = host.pendingProposals.isDeliveryInProgress(id: proposalId)
             var payload: [String: Any] = [
-                "status": "awaiting_user",
+                "status": handingOff ? "handing_off" : "awaiting_user",
                 "proposalId": proposalId,
-                "message": "Still waiting for human confirmation. Call await_propose_send again."
+                "message": handingOff
+                    ? "Apple Mail handoff is in progress. Call await_propose_send again; do not retry the send."
+                    : "Still waiting for human confirmation. Call await_propose_send again."
             ]
             if let expiresAt = host.pendingProposals.expiresAt(id: proposalId) {
                 payload["expiresAt"] = Self.iso8601(expiresAt)
+            }
+            if let proposal = host.pendingProposals.proposal(id: proposalId), !proposal.attachments.isEmpty {
+                payload["attachments"] = Self.attachmentMetadata(proposal.attachments)
             }
             if host.readLogAwaitProposeSendSoftWaits() {
                 host.audit?.append(
@@ -892,7 +1128,17 @@ public struct LoopbackMCPServer {
             }
             let detail = "\(proposal.subject) → \(proposal.to.joined(separator: ", "))"
             let storedPayload = host.pendingProposals.agentPayload(id: proposalId)
-            let payload = Self.outcomePayload(decision, agentPayload: storedPayload)
+            var payload = Self.outcomePayload(decision, agentPayload: storedPayload)
+            if decision == .send || decision == .openInMail {
+                let removed = host.pendingProposals.removedAttachments(id: proposalId)
+                if !proposal.attachments.isEmpty || !removed.isEmpty {
+                    payload["attachments"] = Self.attachmentMetadata(proposal.attachments)
+                    payload["removedAttachments"] = removed.map {
+                        ["filename": $0.displayName, "reason": "removed_by_human"]
+                    }
+                    if !removed.isEmpty { payload["attachmentsEdited"] = true }
+                }
+            }
             if decision == .reviseRequested || decision == .attentionRequested {
                 let refs = storedPayload?.references.count ?? 0
                 let edits = storedPayload?.userEdits?.count ?? storedPayload?.changes?.count ?? 0
@@ -1159,6 +1405,12 @@ public struct LoopbackMCPServer {
         return ["outcome": outcomeKey(decision)]
     }
 
+    private static func attachmentMetadata(_ attachments: [StagedMailAttachment]) -> [[String: Any]] {
+        attachments.map {
+            ["filename": $0.displayName, "sizeBytes": $0.byteCount, "sha256": $0.sha256]
+        }
+    }
+
     private func deliverProposeSendDecision(
         agent: PairedAgent,
         proposal: SendProposal,
@@ -1220,6 +1472,12 @@ public struct LoopbackMCPServer {
             }
             let mode: MailOutgoingMode = decision == .send ? .send : .visibleCompose
             let outcomeKey = decision == .send ? "send" : "opened_in_mail"
+            do {
+                try proposal.verifyAttachments()
+            } catch {
+                host.pendingProposals.releaseDeliveryClaim(id: proposal.id)
+                throw CallError.outgoingFailed("attachment_changed: staged attachment no longer matches.")
+            }
             guard let sender = host.readMailOutgoingSender() else {
                 host.pendingProposals.releaseDeliveryClaim(id: proposal.id)
                 recordProposeSendFailure(
@@ -1235,9 +1493,10 @@ public struct LoopbackMCPServer {
             do {
                 try sender.deliver(proposal, mode: mode)
             } catch {
-                let message = (error as? MailOutgoingError)?.description
-                    ?? String(describing: error)
-                host.pendingProposals.releaseDeliveryClaim(id: proposal.id)
+                let message = proposal.attachments.isEmpty
+                    ? ((error as? MailOutgoingError)?.description ?? String(describing: error))
+                    : "Apple Mail handoff failed; the outcome is uncertain. Check Apple Mail before retrying."
+                host.pendingProposals.markDeliveryUncertain(id: proposal.id)
                 recordProposeSendFailure(
                     kind: .awaitProposeSend,
                     agent: agent,
@@ -1249,7 +1508,15 @@ public struct LoopbackMCPServer {
                 throw CallError.outgoingFailed(message)
             }
             host.pendingProposals.markDeliverySucceeded(id: proposal.id)
-            let payload: [String: Any] = ["outcome": outcomeKey]
+            var payload: [String: Any] = ["outcome": outcomeKey]
+            let removed = host.pendingProposals.removedAttachments(id: proposal.id)
+            if !proposal.attachments.isEmpty || !removed.isEmpty {
+                payload["attachments"] = Self.attachmentMetadata(proposal.attachments)
+                payload["removedAttachments"] = removed.map {
+                    ["filename": $0.displayName, "reason": "removed_by_human"]
+                }
+                if !removed.isEmpty { payload["attachmentsEdited"] = true }
+            }
             host.audit?.append(
                 AuditEntry(
                     kind: .awaitProposeSend,
@@ -1465,6 +1732,9 @@ public struct LoopbackMCPServer {
         case openFailed
         case openDenied
         case proposeSendDenied
+        case attachmentsNotAllowed
+        case invalidAttachments
+        case attachmentStagingFailed
         case unknownSender(allowed: [String])
         case invalidContext(String)
         case prompterNotBound
@@ -1496,6 +1766,12 @@ public struct LoopbackMCPServer {
                 return "Opening in Apple Mail is disabled. Enable it in MailGent Settings → General."
             case .proposeSendDenied:
                 return "Proposing send is disabled. Enable it in MailGent Settings → General."
+            case .attachmentsNotAllowed:
+                return "Attachments are not enabled for this agent."
+            case .invalidAttachments:
+                return "Invalid attachments: use an array of local path strings or objects containing only path."
+            case .attachmentStagingFailed:
+                return "Attachment validation or staging failed; no draft was changed."
             case .unknownSender(let allowed):
                 if allowed.isEmpty {
                     return "sender must match a Mail account email from list_accounts (none available)."
@@ -1615,6 +1891,25 @@ public struct LoopbackMCPServer {
     }
 
     private func makeToolDescriptors() -> [[String: Any]] {
+        let draftAttachmentsSchema: [String: Any] = [
+            "type": "array",
+            "description": "Local files in explicitly approved roots. Optional filename changes the recipient-visible name; mimeType is advisory because Apple Mail chooses the actual MIME type.",
+            "items": [
+                "oneOf": [
+                    ["type": "string"],
+                    [
+                        "type": "object",
+                        "properties": [
+                            "path": ["type": "string"],
+                            "filename": ["type": "string"],
+                            "mimeType": ["type": "string"]
+                        ],
+                        "required": ["path"],
+                        "additionalProperties": false
+                    ]
+                ]
+            ]
+        ]
         let tools: [[String: Any]] = [
             [
                 "name": "search",
@@ -1741,7 +2036,7 @@ public struct LoopbackMCPServer {
             [
                 "name": "propose_send",
                 "description":
-                    "Propose a new plain message for the human to confirm. Denied unless enabled in MailGent Settings → General. Returns immediately with { status: awaiting_user, proposalId, expiresAt, message } while MailGent shows Send / Open in Mail / Cancel. Then call await_propose_send with that proposalId. Bare re-propose of the same envelope (to/cc/bcc/sender/subject — body ignored) while awaiting returns the existing proposalId (no second window). After a successful send, bare re-propose of that envelope returns { status: already_sent } for the hard-timeout window (default 1 hour). If another agent already has an open confirm for the same envelope, returns { status: conflict, proposalId, agentName }. Hard wait limit is set in Settings (default 1 hour); on expiry the proposal is cancelled with no send. Send keeps the confirm open through Automation handoff (success / refuse shown in-dialog); Open in Mail uses Apple Mail via Automation (not SMTP). outcome send is terminal: Mail accepted the handoff (not that Sent already shows the message); it does not carry passage rewrite references — those appear only on revise_requested / attention_requested. If outcome is send with edited true, the human changed the draft; treat sentBody as what was sent. If outcome is revise_requested, rewrite per revision.instructionText, keep userEdits unless they conflict, and call propose_send again with revises.proposalId (same window, cap 5, original expiry kept). If outcome is attention_requested, read references and reply the same way; do not treat either outcome as sent or cancelled. No attachments or reply threading. Body may include {{mg:name}} secret-constant placeholders when Secret constants are enabled and allowlisted for this agent; confirm UI resolves values for the human only. Optional experimental context: when Settings → Experimental → Propose-send context thread is on, pass context { casePath, caseLabel?, events[], links? }. events[].source may be omitted (agent note). Max 40 events.",
+                    "Propose a message for human confirmation. Settings must allow proposing send; attachments also require an approved folder and permission for this local agent. Optional attachments are copied and hashed before review. Returns status preparing_attachments or awaiting_user with proposalId; call await_propose_send with that same ID and do not retry while waiting or handing off. Apple Mail builds and sends the message; outcome send means handoff, not proof of delivery. A delivery_unknown status means check Mail before retrying. The human can remove attachments and ask for revision or attention; revise with revises.proposalId. No reply threading. Body may include allowlisted {{mg:name}} secret-constant placeholders. Optional experimental context requires Settings → Experimental → Propose-send context thread.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -1754,6 +2049,7 @@ public struct LoopbackMCPServer {
                         ],
                         "subject": ["type": "string"],
                         "body": ["type": "string", "description": "Plain-text body"],
+                        "attachments": draftAttachmentsSchema,
                         "cc": [
                             "description": "Optional Cc addresses (string or string array).",
                             "oneOf": [
@@ -1814,14 +2110,14 @@ public struct LoopbackMCPServer {
             [
                 "name": "await_propose_send",
                 "description":
-                    "Soft-wait for a pending propose_send proposal. Pass proposalId from propose_send. Optional timeout seconds (default 60, clamped 1…120, never longer than the remaining hard deadline). Returns { outcome: send | opened_in_mail | cancelled | expired | revise_requested | attention_requested }, or { status: awaiting_user, … } if the human has not decided yet within the soft wait — keep calling with the same proposalId; never bare re-propose because confirm seems lagged. outcome send is terminal and does not include passage rewrite references; report it upstream as final. revise_requested and attention_requested carry references / instructionText, leave the confirm open, and require propose_send with revises.proposalId to swap the draft. Unknown proposalId errors. Never auto-sends on timeout.",
+                    "Soft-wait for a pending propose_send proposal. Pass proposalId from propose_send. Optional timeout seconds (default 60, clamped 1…120). Status preparing_attachments, awaiting_user, or handing_off means keep waiting with the same ID; attachment_preparation_failed means no handoff occurred. delivery_unknown means Apple Mail may have completed the handoff: check Mail and do not retry automatically. Outcomes send, opened_in_mail, cancelled, expired, revise_requested, or attention_requested retain their existing meanings. Send is a Mail handoff, not proof of delivery. Revision outcomes require propose_send with revises.proposalId. Unknown proposalId errors.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "proposalId": ["type": "string"],
                         "timeout": [
                             "type": "number",
-                            "description": "Soft wait seconds (default 60, max 120)."
+                            "description": "Soft wait seconds (default 60, max 120). While Apple Mail handoff is in progress, status is handing_off; do not retry the send."
                         ]
                     ],
                     "required": ["proposalId"]
@@ -1830,11 +2126,12 @@ public struct LoopbackMCPServer {
             [
                 "name": "create_draft",
                 "description":
-                    "Create a MailGent-owned draft and its first version. Does not write Apple Mail. Body may include {{mg:name}} secret-constant placeholders when Secret constants are enabled and the name is allowlisted for this agent; tool results stay tokenized.",
+                    "Create an in-memory MailGent draft and its first version; does not write Apple Mail. Optional attachments require per-agent opt-in and approved local roots. Results include filename, byteCount and sha256, never private staged paths. Body may include allowlisted {{mg:name}} secret-constant placeholders.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
-                        "body": ["type": "string", "description": "Draft body text"]
+                        "body": ["type": "string", "description": "Draft body text"],
+                        "attachments": draftAttachmentsSchema
                     ],
                     "required": ["body"]
                 ]
@@ -1842,12 +2139,13 @@ public struct LoopbackMCPServer {
             [
                 "name": "update_draft",
                 "description":
-                    "Append a new version to an existing MailGent draft. Does not write Apple Mail. Body may include {{mg:name}} secret-constant placeholders when enabled and allowlisted; tool results stay tokenized.",
+                    "Append a version to this agent's in-memory draft; does not write Apple Mail. Omit attachments to preserve the preceding snapshot, or supply an array to replace it (empty clears it). Attachments require per-agent opt-in and approved local roots. Body may include allowlisted {{mg:name}} secret-constant placeholders.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "draftID": ["type": "string"],
-                        "body": ["type": "string", "description": "Updated draft body text"]
+                        "body": ["type": "string", "description": "Updated draft body text"],
+                        "attachments": draftAttachmentsSchema
                     ],
                     "required": ["draftID", "body"]
                 ]

@@ -33,6 +33,10 @@ struct MailGentSettingsView: View {
     @State private var notePresets: [String] = MailGentPreferences.proposeSendNotePresets
     @State private var referShortcut: ProposalReferShortcut = MailGentPreferences.proposeSendReferShortcut
     @State private var recordingReferShortcut = false
+    @State private var attachmentFolders: [AttachmentAccessPreferences.Folder] = []
+    @State private var attachmentAllowedAgentIDs = Set<String>()
+    @State private var attachmentError: String?
+    @State private var attachmentFoldersUnreadable = false
 
     var body: some View {
         TabView {
@@ -117,7 +121,141 @@ struct MailGentSettingsView: View {
             if agentMayProposeSend {
                 proposeSendHardTimeoutPicker
             }
+            attachmentFolderSettings
         }
+    }
+
+    private var attachmentFolderSettings: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Allow attachments from")
+                    .fontWeight(.semibold)
+                Spacer()
+                Button("Add folder…") { chooseAttachmentFolder() }
+            }
+            if attachmentFolders.isEmpty {
+                HStack {
+                    Text("No folders allowed")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Remove") {}
+                        .disabled(true)
+                }
+            } else {
+                ForEach(attachmentFolders) { folder in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(folder.path)
+                                .lineLimit(2)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                            if let error = folder.error {
+                                Text(error)
+                                    .foregroundStyle(.red)
+                                    .font(.caption)
+                            }
+                        }
+                        Spacer()
+                        Button("Remove") {
+                            do {
+                                try AttachmentAccessPreferences().removeFolder(id: folder.id)
+                                reloadAttachmentAccess()
+                            } catch {
+                                attachmentError = error.localizedDescription
+                            }
+                        }
+                    }
+                }
+            }
+            if attachmentFoldersUnreadable {
+                Button("Clear unreadable folder list") {
+                    AttachmentAccessPreferences().clearFolders()
+                    reloadAttachmentAccess()
+                }
+            }
+            Text("Opt in to folders before agents can propose files. Files outside allowed folders are rejected.")
+                .foregroundStyle(.secondary)
+                .font(.callout)
+            if let attachmentError {
+                Text(attachmentError)
+                    .foregroundStyle(.red)
+                    .font(.callout)
+            }
+        }
+        .padding(.top, 6)
+    }
+
+    private var attachmentAgentSettings: some View {
+        Group {
+            if session.agents.pairedAgents.isEmpty {
+                Text("No paired agents")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(session.agents.pairedAgents) { agent in
+                    HStack {
+                        Text(agent.name)
+                        Spacer()
+                        Toggle("Allow attachments", isOn: attachmentAgentBinding(agent.id))
+                    }
+                }
+            }
+            Text("Each paired agent needs permission.")
+                .foregroundStyle(.secondary)
+                .font(.callout)
+        }
+    }
+
+    private func attachmentAgentBinding(_ id: String) -> Binding<Bool> {
+        Binding(
+            get: { attachmentAllowedAgentIDs.contains(id) },
+            set: { allowed in
+                do {
+                    try AttachmentAccessPreferences().setAgentAllowed(
+                        allowed,
+                        agentID: id,
+                        pairedAgentIDs: Set(session.agents.pairedAgents.map(\.id))
+                    )
+                    reloadAttachmentAccess()
+                } catch {
+                    attachmentError = error.localizedDescription
+                }
+            }
+        )
+    }
+
+    private func chooseAttachmentFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Add folder"
+        panel.message = "Choose a folder agents may propose attachments from."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try AttachmentAccessPreferences().addFolder(url)
+            reloadAttachmentAccess()
+        } catch {
+            attachmentError = error.localizedDescription
+        }
+    }
+
+    private func reloadAttachmentAccess() {
+        let preferences = AttachmentAccessPreferences()
+        attachmentAllowedAgentIDs = preferences.allowedAgentIDs(
+            pairedAgentIDs: Set(session.agents.pairedAgents.map(\.id))
+        )
+        do {
+            attachmentFolders = try preferences.folders()
+            attachmentFoldersUnreadable = false
+            _ = try preferences.allowedRoots()
+            attachmentError = nil
+        } catch {
+            // Keep individual unavailable rows removable, but deny all roots.
+            attachmentFoldersUnreadable = (try? preferences.folders()) == nil
+            if attachmentFoldersUnreadable { attachmentFolders = [] }
+            attachmentError = error.localizedDescription
+        }
+        session.agents.refreshAttachmentAccess()
     }
 
     private var proposeSendHardTimeoutPicker: some View {
@@ -285,6 +423,9 @@ struct MailGentSettingsView: View {
                     .foregroundStyle(.secondary)
                     .font(.callout)
             }
+            Section("Attachment access by agent") {
+                attachmentAgentSettings
+            }
             Section("Mail sync") {
                 mailSyncSettingsRows
             }
@@ -374,6 +515,10 @@ struct MailGentSettingsView: View {
         .padding(8)
         .onAppear {
             vaultRootPath = PersonalVaultBookmark.displayPath() ?? ""
+            reloadAttachmentAccess()
+        }
+        .onChange(of: session.agents.pairedAgents.map(\.id)) { _, _ in
+            reloadAttachmentAccess()
         }
     }
 

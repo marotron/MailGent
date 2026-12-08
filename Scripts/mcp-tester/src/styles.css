@@ -128,9 +128,12 @@ button.primary {
   resize: vertical;
 }
 
-.conn-status {
+.connection-info {
   min-width: 11rem;
-  padding-bottom: 0.45rem;
+  max-width: 18rem;
+}
+
+.conn-status {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

@@ -6,12 +6,14 @@ Synthetic fixtures only — no personal mail. Mirrors await-ask harness shape.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import socket
 import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import PurePosixPath
 from typing import Any
 from urllib.request import Request, urlopen
 
@@ -91,6 +93,29 @@ def _as_list(value: Any) -> list[str]:
     return [str(value)]
 
 
+def _fake_attachment_metadata(value: Any) -> list[dict[str, str]]:
+    """Make illustrative metadata from syntax only, never inspect local files."""
+    if not isinstance(value, list):
+        raise ValueError("attachments must be an array")
+    metadata = []
+    for item in value:
+        path = item if isinstance(item, str) else item.get("path") if isinstance(item, dict) else None
+        filename = item.get("filename") if isinstance(item, dict) else None
+        if not isinstance(path, str) or not path.startswith("/") or not PurePosixPath(path).name:
+            raise ValueError("attachment path must be absolute")
+        if filename is not None and (not isinstance(filename, str) or not filename):
+            raise ValueError("attachment filename must be a non-empty string")
+        # Never echo supplied directories, even if a filename override contains one.
+        metadata.append({"filename": PurePosixPath(filename or path).name})
+    return metadata
+
+
+def _with_attachments(payload: dict, entry: dict) -> dict:
+    if "attachments" in entry:
+        return {**payload, "attachments": entry["attachments"]}
+    return payload
+
+
 class ScriptedProposeMailGent:
     """Minimal propose_send / await_propose_send envelope state machine."""
 
@@ -125,12 +150,32 @@ class ScriptedProposeMailGent:
         sender = arguments.get("sender")
         subject = str(arguments.get("subject") or "")
         body = str(arguments.get("body") or "")
+        try:
+            attachments = (
+                _fake_attachment_metadata(arguments["attachments"])
+                if "attachments" in arguments else None
+            )
+        except ValueError as error:
+            return {"isError": True, "error": str(error)}
         key = envelope_key(to=to, cc=cc, bcc=bcc, sender=sender if isinstance(sender, str) else None, subject=subject)
+        if attachments:
+            synthetic_hashes = sorted(
+                hashlib.sha256((item if isinstance(item, str) else item["path"]).encode("utf-8")).hexdigest()
+                + ":" + metadata["filename"]
+                for item, metadata in zip(arguments["attachments"], attachments)
+            )
+            key += "\x1fattachments:" + ",".join(synthetic_hashes)
         now = time.time()
 
         with self._lock:
             terminal = self._envelope_sent.get(key)
             if terminal and terminal["retainUntil"] > now:
+                if terminal.get("uncertain"):
+                    return {
+                        "status": "delivery_unknown",
+                        "proposalId": terminal["proposalId"],
+                        "message": "A previous handoff may have completed. Check Apple Mail before retrying.",
+                    }
                 return {
                     "status": "already_sent",
                     "proposalId": terminal["proposalId"],
@@ -157,8 +202,8 @@ class ScriptedProposeMailGent:
                             ),
                             "message": (
                                 f"Another agent already has an open confirm for this envelope "
-                                f"({entry['agentName']}). Await that proposalId or wait for it "
-                                "to finish — do not open a second window."
+                                f"({entry['agentName']}). Wait for it to finish — "
+                                "do not open a second window."
                             ),
                         }
                     return {
@@ -191,17 +236,20 @@ class ScriptedProposeMailGent:
                 "decision": None,
                 "expired": False,
             }
+            if attachments is not None:
+                entry["attachments"] = attachments
+                entry["preparing"] = bool(attachments)
             self._entries[proposal_id] = entry
             self._envelope_open[key] = proposal_id
             self.opened.append(proposal_id)
             return {
-                "status": "awaiting_user",
+                "status": "preparing_attachments" if entry.get("preparing") else "awaiting_user",
                 "proposalId": proposal_id,
                 "expiresAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(expires)),
                 "message": (
-                    "Waiting for human confirmation. Call await_propose_send with this "
-                    "proposalId; do not bare re-propose the same envelope "
-                    "(to/cc/bcc/sender/subject)."
+                    "Preparing attachments. Call await_propose_send with this proposalId."
+                    if entry.get("preparing") else
+                    "Waiting for human confirmation. Call await_propose_send with this proposalId."
                 ),
             }
 
@@ -219,14 +267,19 @@ class ScriptedProposeMailGent:
                 return {"isError": True, "error": "Unknown or expired propose_send proposalId."}
             if entry["agentID"] != agent_id:
                 return {"isError": True, "error": "Unknown or expired propose_send proposalId."}
+            if entry.get("preparing"):
+                entry["preparing"] = False
+                return {"status": "preparing_attachments", "proposalId": proposal_id}
             if entry["expired"]:
-                return {"outcome": "expired"}
+                return _with_attachments({"outcome": "expired"}, entry)
+            if entry["decision"] == "unknown":
+                return {"status": "delivery_unknown", "proposalId": proposal_id}
             if entry["decision"] == "send":
-                return {"outcome": "send"}
+                return _with_attachments({"outcome": "send"}, entry)
             if entry["decision"] == "cancel":
-                return {"outcome": "cancelled"}
+                return _with_attachments({"outcome": "cancelled"}, entry)
             if entry["decision"] == "openInMail":
-                return {"outcome": "opened_in_mail"}
+                return _with_attachments({"outcome": "opened_in_mail"}, entry)
             remaining = max(0.0, entry["expiresAt"] - time.time())
             wait = min(soft, remaining) if remaining else soft
             if self.send_delay > 0:
@@ -250,14 +303,16 @@ class ScriptedProposeMailGent:
             ):
                 self._mark_decision_locked(entry, "send")
             if entry["expired"]:
-                return {"outcome": "expired"}
+                return _with_attachments({"outcome": "expired"}, entry)
+            if entry["decision"] == "unknown":
+                return {"status": "delivery_unknown", "proposalId": proposal_id}
             if entry["decision"] == "send":
-                return {"outcome": "send"}
+                return _with_attachments({"outcome": "send"}, entry)
             if entry["decision"] == "cancel":
-                return {"outcome": "cancelled"}
+                return _with_attachments({"outcome": "cancelled"}, entry)
             if entry["decision"] == "openInMail":
-                return {"outcome": "opened_in_mail"}
-            return {
+                return _with_attachments({"outcome": "opened_in_mail"}, entry)
+            return _with_attachments({
                 "status": "awaiting_user",
                 "proposalId": proposal_id,
                 "expiresAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(entry["expiresAt"])),
@@ -265,7 +320,7 @@ class ScriptedProposeMailGent:
                     "Still waiting for human confirmation. Keep calling await_propose_send "
                     "with this same proposalId — do not bare re-propose."
                 ),
-            }
+            }, entry)
 
     def resolve(self, proposal_id: str, decision: str) -> bool:
         with self._lock:
@@ -278,12 +333,13 @@ class ScriptedProposeMailGent:
     def _mark_decision_locked(self, entry: dict[str, Any], decision: str) -> None:
         entry["decision"] = decision
         self._envelope_open.pop(entry["envelopeKey"], None)
-        if decision == "send":
+        if decision in ("send", "unknown"):
             now = time.time()
             self._envelope_sent[entry["envelopeKey"]] = {
                 "proposalId": entry["proposalId"],
                 "subject": entry["subject"],
                 "to": entry["to"],
+                "uncertain": decision == "unknown",
                 "retainUntil": now + self.hard_timeout,
             }
 
@@ -379,6 +435,23 @@ class ProposeHTTPServer:
                                                 "cc": {"type": "string"},
                                                 "bcc": {"type": "string"},
                                                 "sender": {"type": "string"},
+                                                "attachments": {
+                                                    "type": "array",
+                                                    "description": "Synthetic absolute paths; no files are read.",
+                                                    "items": {
+                                                        "anyOf": [
+                                                            {"type": "string"},
+                                                            {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "path": {"type": "string"},
+                                                                    "filename": {"type": "string"},
+                                                                },
+                                                                "required": ["path"],
+                                                            },
+                                                        ]
+                                                    },
+                                                },
                                             },
                                             "required": ["to", "subject", "body"],
                                         },

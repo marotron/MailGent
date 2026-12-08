@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { idChip, idPrefix, identiconNode, looksLikeIdKey } from "./identicon";
+import mailGentVersionSource from "../../../MailStore/Sources/MailGentVersion.swift?raw";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
@@ -79,6 +80,13 @@ const SOFT_DEFAULTS: Record<string, number> = {
   await_ask: 25,
   await_propose_send: 60,
 };
+
+const marketingVersion = mailGentVersionSource.match(/static let marketing = "([^"]+)"/)?.[1];
+const releaseCandidate = mailGentVersionSource.match(/static let releaseCandidate = (\d+)/)?.[1];
+const targetVersion = marketingVersion && releaseCandidate !== undefined
+  ? `${marketingVersion}${Number(releaseCandidate) > 0 ? `-rc.${releaseCandidate}` : ""}`
+  : "unknown";
+document.querySelector("#target-version")!.textContent = `Target MailGent: ${targetVersion}`;
 
 const HIT_LIST_TOOLS = new Set(["list", "search", "list_new"]);
 const ID_FORM_KEYS = new Set(["accountID", "accountId", "id", "askId", "proposalId"]);
@@ -171,6 +179,8 @@ function setConnected(ok: boolean, message: string) {
       btn.disabled = !ok || !lastProposalId || inFlight;
     } else if (name === "search") {
       btn.disabled = !ok || inFlight || !tools.some((t) => t.name === "search");
+    } else if (name === "propose_send_attachments") {
+      btn.disabled = !ok || inFlight || !tools.some((t) => t.name === "propose_send");
     } else {
       btn.disabled = !ok || inFlight || !tools.some((t) => t.name === name);
     }
@@ -433,7 +443,9 @@ function renderJsonResponse(payload: Json, isError: boolean, toolName?: string |
     payload &&
     typeof payload === "object" &&
     !Array.isArray(payload) &&
-    (payload as Record<string, Json>).status === "awaiting_user"
+    ["preparing_attachments", "attachment_preparation_failed", "awaiting_user", "handing_off", "delivery_unknown"].includes(
+      String((payload as Record<string, Json>).status),
+    )
   ) {
     node.appendChild(renderAwaitingBanner(payload as Record<string, Json>));
   }
@@ -461,11 +473,29 @@ function renderAwaitingBanner(payload: Record<string, Json>): HTMLElement {
   ban.className = "await-banner";
   const title = document.createElement("div");
   title.className = "await-title";
-  title.textContent = "awaiting_user — compare IDs with the Ask dialog";
+  const isProposal = typeof payload.proposalId === "string";
+  const status = String(payload.status);
+  title.textContent = status === "delivery_unknown"
+    ? "delivery_unknown — check Apple Mail; do not retry automatically"
+    : status === "attachment_preparation_failed"
+      ? "attachment_preparation_failed — no handoff occurred"
+      : status === "preparing_attachments"
+        ? "preparing_attachments — copying local files"
+        : status === "handing_off"
+          ? "handing_off — Apple Mail is processing the request"
+          : isProposal
+            ? "awaiting_user — waiting for proposal confirmation"
+            : "awaiting_user — compare IDs with the Ask dialog";
   ban.appendChild(title);
 
   const chips = document.createElement("div");
   chips.className = "await-chips";
+  if (typeof payload.proposalId === "string") {
+    const wrap = document.createElement("div");
+    wrap.appendChild(document.createTextNode("proposalId "));
+    wrap.appendChild(idChip(payload.proposalId));
+    chips.appendChild(wrap);
+  }
   if (typeof payload.askId === "string") {
     const wrap = document.createElement("div");
     wrap.appendChild(document.createTextNode("askId "));
@@ -504,17 +534,29 @@ function renderAwaitingBanner(payload: Record<string, Json>): HTMLElement {
     });
     actions.appendChild(awaitBtn);
   }
-  const reget = document.createElement("button");
-  reget.type = "button";
-  reget.className = "primary";
-  reget.textContent = "Re-get";
-  reget.addEventListener("click", () => {
-    const accountID = String(payload.accountID ?? "");
-    const placement = String(payload.placement ?? "");
-    const id = String(payload.id ?? "");
-    void fireGet({ accountID, placement, id });
-  });
-  actions.appendChild(reget);
+  if (isProposal) {
+    const awaitBtn = document.createElement("button");
+    awaitBtn.type = "button";
+    awaitBtn.textContent = "Await propose";
+    awaitBtn.addEventListener("click", () => {
+      const args = { proposalId: payload.proposalId as string, timeout: SOFT_DEFAULTS.await_propose_send };
+      selectTool("await_propose_send", args);
+      void callTool("await_propose_send", args);
+    });
+    actions.appendChild(awaitBtn);
+  } else {
+    const reget = document.createElement("button");
+    reget.type = "button";
+    reget.className = "primary";
+    reget.textContent = "Re-get";
+    reget.addEventListener("click", () => {
+      const accountID = String(payload.accountID ?? "");
+      const placement = String(payload.placement ?? "");
+      const id = String(payload.id ?? "");
+      void fireGet({ accountID, placement, id });
+    });
+    actions.appendChild(reget);
+  }
   ban.appendChild(actions);
   return ban;
 }
@@ -957,6 +999,16 @@ async function onShortcut(name: string) {
     };
     selectTool("propose_send", args);
     await callTool("propose_send", args);
+    return;
+  }
+  if (name === "propose_send_attachments") {
+    selectTool("propose_send", {
+      to: "",
+      subject: "Attachment dogfood",
+      body: "Synthetic attachment dogfood",
+      attachments: [""],
+    });
+    el.argsJson().focus();
     return;
   }
   if (name === "search") {
