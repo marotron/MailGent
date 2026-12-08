@@ -212,12 +212,20 @@ enum AuditJSON {
     }
 
     static func version(_ version: DraftVersion) -> [String: Any] {
-        [
+        var result: [String: Any] = [
             "draftID": version.draftID,
             "versionID": version.id,
             "label": version.label,
             "body": version.body
         ]
+        result["attachments"] = attachmentMetadata(version.attachments)
+        return result
+    }
+
+    static func attachmentMetadata(_ attachments: [StagedMailAttachment]) -> [[String: Any]] {
+        attachments.map {
+            ["filename": $0.displayName, "byteCount": $0.byteCount, "sha256": $0.sha256]
+        }
     }
 
     static func source(_ snapshot: MailSourceSnapshot) -> [String: Any] {

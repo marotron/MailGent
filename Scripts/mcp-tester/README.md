@@ -49,13 +49,35 @@ When changing MCP tools or propose/await behaviour, update this tester **and** t
 
 ## Flow
 
+The connection bar shows **Target MailGent**, taken from this checkout's version, even before connecting. After connecting, the status separately shows the server's reported version. The target identifies the checkout the tester accompanies; it is not an enforced compatibility check.
+
 1. Connect → `initialize` + `tools/list` (live tool list; no hardcoded allow-list).
 2. Pick a tool → edit schema fields and/or Raw JSON → Call.
 3. Soft timeout defaults: `await_ask` **25**, `await_propose_send` **60**. HTTP client budget is at least ~35s (soft + 10). `await_ask` terminals: `allow` | `block` | `expired` | `superseded` | `dismissed` (close / ⌘W).
 4. `list` / `search` / `list_new` render a hit list: **Get** fires `get` immediately; **Fill** only seeds args; **Open** calls `open_in_mail`. Double-click a row = Get. `list` / `search` schema fields include optional `accountID` / `placement` / `limit` / `cursor` (scope one account before calling a quiet inbox “stale”). `status` / `update` include grant-filtered `accounts[].newestMessageDate` for per-inbox freshness.
 5. Identicons on account / message / ask IDs (same seed → same face) so you can match the Ask dialog’s account prefix at a glance.
-6. Shortcuts: Status · List · List new · Search… · Update · Await ask (last `askId`) · Propose send · Await propose (last `proposalId`).
+6. Shortcuts: Status · List · List new · Search… · Update · Await ask (last `askId`) · Propose send · **Propose with attachments…** · Await propose (last `proposalId`).
 7. **Session export** (History pane): each call auto-saves to `Scripts/mcp-tester/exports/last-session.json`. **Export** also writes a stamped copy + copies JSON to the clipboard. **Copy log** copies only. Bearer is never written.
+
+### Live attachment dogfood
+
+Use synthetic files and an account/address you control. This is a manual live test; do not send to the example address. Ensure the candidate supports `attachments` in `propose_send` (check the connected tool schema), enable Settings → General → **Allow agents to propose sending mail**, and connect to `http://127.0.0.1:8788/mcp` with a paired bearer. Allow MailGent access to the files and Apple Mail Automation when macOS asks. Place fixtures under an attachment root allowed by the candidate; use the actual absolute path, not `~` or a relative path. If no root is allowed or a permission is denied, resolve that setup first; do not broaden access to personal files.
+
+1. **Prepare** → Create small synthetic text files inside the allowed root, including one named `résumé ☃.txt`. Click **Propose with attachments…** to select `propose_send` and fill **Arguments (JSON)**. Replace the empty attachment path with absolute paths, for example (replace the paths with your own allowed root):
+
+   ```json
+   ["/absolute/allowed-root/résumé ☃.txt", {"path": "/absolute/allowed-root/second.txt", "filename": "名.txt"}]
+   ```
+
+   The shortcut only fills arguments. Edit `to` to a controlled test address, review the rest, and click **Call**. Raw JSON also supports an omitted `attachments` field or `[]`. History and session exports contain arguments, including paths and addresses; treat them as local sensitive data.
+2. **Wait** → Expect `status: preparing_attachments` and a `proposalId`. Click **Await propose (last proposalId)** → expect `preparing_attachments` while copying, then `awaiting_user` with attachment metadata and a confirmation window. Inspect the filenames and original paths in the window. An `attachment_preparation_failed` result means nothing was handed to Mail. If `deduped` returns a different `proposalId`, await that ID.
+3. **Remove** → In the confirmation window remove one attachment, then choose **Open in Mail**. Expect `outcome: opened_in_mail` and a visible compose containing only the remaining attachment with its Unicode filename intact. Mail may briefly show the compose while it is being populated; MailGent adds attachments before recipients. Inspect the compose, then discard it. If the handoff fails, check Mail and Drafts before trying again. Use a fresh subject for each independent proposal.
+4. **Send handoff** → Only if you explicitly intend a real test message, propose again to your controlled mailbox and choose **Send**. Expect the confirmation’s **Handed to Apple Mail** and `outcome: send` after a successful Automation handoff. This is not proof of actual delivery: independently check the receiving mailbox and attachment contents. For `delivery_unknown`, check Apple Mail before considering another send; do not retry automatically.
+5. **Negative cases** → Separately try a relative path, nonexistent file, unreadable file, file outside allowed roots, and a symlink escaping an allowed root. Expect rejection or a visible failure, no successful handoff, and no file contents disclosed. Test an invalid `attachments` type in Raw JSON too. With a second paired bearer, await the first bearer’s proposal ID → expect an error without its attachment metadata; the owner can still await it. **Cancel** or close remaining confirms, then verify no message was sent.
+
+Do not treat the synthetic fake as a check of allowed roots, filesystem permissions, staging, Apple Mail, or delivery.
+
+MailGent verifies staged bytes before handoff, but another process running as the same macOS user can modify them between that check and Apple Mail reading the file. Handoff copies remain in private temporary storage for 24 hours, then are removed while MailGent is running or swept on a later launch.
 
 ### Agent verification
 

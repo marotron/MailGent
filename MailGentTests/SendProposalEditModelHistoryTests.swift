@@ -1,3 +1,4 @@
+import Foundation
 import MailStore
 import Testing
 @testable import MailGent
@@ -364,5 +365,111 @@ struct SendProposalEditModelHistoryTests {
         #expect(v2Summary?.toID == 2)
         #expect(v2Summary?.pairs.first?.before == "One.")
         #expect(v2Summary?.pairs.first?.after == "Two.")
+    }
+
+    @Test func attachmentSelectionFollowsBrowsedDraftAndDelivery() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("mailgent-review-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = root.appendingPathComponent("first.txt")
+        let second = root.appendingPathComponent("second.txt")
+        try Data("first".utf8).write(to: first)
+        try Data("second".utf8).write(to: second)
+        let batch = try MailAttachmentStager(allowedRoots: [root.path]).stage(paths: [first.path, second.path])
+        defer { try? batch.cleanup() }
+
+        func proposal(_ body: String, attachments: [StagedMailAttachment]) -> SendProposal {
+            SendProposal(agentName: "Cursor", to: ["sam@example.com"], subject: "Draft", body: body, attachments: attachments)
+        }
+        let original = proposal("One", attachments: batch.attachments)
+        let simple = SendProposalConfirmModel(proposal: original)
+        simple.attachmentReview.remove(at: 0)
+        #expect(simple.deliveredProposal(original).attachments == [batch.attachments[1]])
+
+        let model = SendProposalEditModel(proposal: original, constants: [], agentID: "agent")
+        model.removeAttachment(at: 0)
+        #expect(model.deliveredProposal().attachments == [batch.attachments[1]])
+        let payload = try JSONSerialization.data(withJSONObject: model.sendPayload().dictionary())
+        let payloadText = String(decoding: payload, as: UTF8.self)
+        #expect(!payloadText.contains(batch.attachments[1].stagedPath))
+        #expect(!payloadText.contains("second"))
+        model.applyAgentDraft(proposal("Two", attachments: [batch.attachments[0]]), roundTrips: 1, resolved: nil)
+        #expect(model.deliveredProposal().attachments == [batch.attachments[0]])
+        model.stepBack()
+        #expect(model.deliveredProposal().attachments == [batch.attachments[1]])
+        model.removeAttachment(at: 0)
+        #expect(model.deliveredProposal().attachments.isEmpty)
+        model.stepForward()
+        #expect(model.deliveredProposal().attachments == [batch.attachments[0]])
+
+        await model.attachmentReview.verify()
+        #expect(model.attachmentReview.verification == .valid)
+        try Data("changed".utf8).write(to: URL(fileURLWithPath: batch.attachments[0].stagedPath))
+        await model.attachmentReview.verify()
+        #expect(model.attachmentReview.verification == .changed)
+        let changedProposal = model.deliveredProposal()
+        let registry = PendingProposalRegistry()
+        registry.submit(agentID: "agent", proposal: changedProposal)
+        let sender = RecordingProposalSender()
+        let error = SendProposalHandoffExecutor.deliver(
+            changedProposal, mode: .visibleCompose, registry: registry, sender: sender
+        )
+        #expect(error?.contains("Attachment changed") == true)
+        #expect(sender.modes.isEmpty)
+        #expect(!registry.isDeliverySucceeded(id: changedProposal.id))
+        try FileManager.default.removeItem(atPath: batch.attachments[0].stagedPath)
+        await model.attachmentReview.verify()
+        #expect(model.attachmentReview.verification == .changed)
+    }
+
+    @Test func revisionCannotResetAnInFlightOrFailedHandoff() {
+        let model = SendProposalEditModel(proposal: makeProposal(body: "Original"), constants: [], agentID: "agent")
+        model.phase = .sending
+        model.applyAgentDraft(makeProposal(body: "Late revision"), roundTrips: 1, resolved: nil)
+        #expect(model.phase == .sending)
+        #expect(model.deliveredProposal().body == "Original")
+        model.phase = .failed("Ambiguous result")
+        model.applyAgentDraft(makeProposal(body: "Late revision"), roundTrips: 1, resolved: nil)
+        #expect(model.phase == .failed("Ambiguous result"))
+        #expect(model.deliveredProposal().body == "Original")
+    }
+
+    @Test func openInMailPerformsOneClaimedHandoffBeforeSuccess() {
+        let proposal = makeProposal(body: "Review in Mail")
+        let registry = PendingProposalRegistry()
+        registry.submit(agentID: "agent", proposal: proposal)
+        let sender = RecordingProposalSender()
+        #expect(SendProposalHandoffExecutor.deliver(proposal, mode: .visibleCompose, registry: registry, sender: sender) == nil)
+        #expect(sender.modes == [.visibleCompose])
+        #expect(registry.isDeliverySucceeded(id: proposal.id))
+        #expect(SendProposalHandoffExecutor.deliver(proposal, mode: .send, registry: registry, sender: sender) != nil)
+        #expect(sender.modes == [.visibleCompose])
+    }
+
+    @Test func failedHandoffDoesNotReportSuccessOrAutomaticallyRetry() {
+        let proposal = makeProposal(body: "Possibly sent")
+        let registry = PendingProposalRegistry()
+        registry.submit(agentID: "agent", proposal: proposal)
+        let sender = RecordingProposalSender(fails: true)
+        let error = SendProposalHandoffExecutor.deliver(proposal, mode: .send, registry: registry, sender: sender)
+        #expect(error?.contains("may have completed") == true)
+        #expect(sender.modes == [.send])
+        #expect(!registry.isDeliverySucceeded(id: proposal.id))
+        #expect(registry.isDeliveryUncertain(id: proposal.id))
+        #expect(SendProposalHandoffExecutor.deliver(proposal, mode: .send, registry: registry, sender: sender) != nil)
+        #expect(sender.modes == [.send])
+    }
+}
+
+private final class RecordingProposalSender: MailOutgoingSending, @unchecked Sendable {
+    var modes: [MailOutgoingMode] = []
+    let fails: Bool
+
+    init(fails: Bool = false) { self.fails = fails }
+
+    func deliver(_ proposal: SendProposal, mode: MailOutgoingMode) throws {
+        modes.append(mode)
+        if fails { throw MailOutgoingError.scriptFailed("Mail error") }
     }
 }

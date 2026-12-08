@@ -5,12 +5,12 @@ import SwiftUI
 /// Experimental confirm window. Used only when Settings → Experimental → Propose-send edit and revise is on.
 struct SendProposalEditDialog: View {
     @ObservedObject var model: SendProposalEditModel
+    @ObservedObject var attachmentReview: SendProposalAttachmentReview
     let shortcut: ProposalReferShortcut
     let notePresets: [String]
     let onSend: (SendProposal, ProposalAgentPayload) -> Void
     let onOpenInMail: (SendProposal) -> Void
     let onCancel: () -> Void
-    let onRetry: (SendProposal) -> Void
     let onDone: () -> Void
     let onInterim: (SendProposalDecision, ProposalAgentPayload) -> Void
     var onOpenContextOriginal: (ContextThreadOriginal) -> Void = { _ in }
@@ -72,7 +72,15 @@ struct SendProposalEditDialog: View {
     var body: some View {
         VStack(alignment: .leading, spacing: ConditionalAskLayout.gap) {
             if model.isReview {
-                lead
+                if attachmentReview.verification == .changed {
+                    PhaseBanner(
+                        tone: .failure,
+                        title: "Attachment changed",
+                        subtitle: "The approved copy no longer matches. Ask the agent to propose again."
+                    )
+                } else {
+                    lead
+                }
             } else {
                 phaseBanner
             }
@@ -86,6 +94,18 @@ struct SendProposalEditDialog: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .opacity(model.phase == .handedOff || model.phase == .sending ? 0.72 : 1)
             .allowsHitTesting(model.isReview)
+            if attachmentReview.hadAttachments {
+                SendProposalAttachmentStrip(
+                    review: attachmentReview,
+                    canRemove: model.isReview,
+                    onRemove: { model.removeAttachment(at: $0) }
+                )
+                if attachmentReview.verification == .changed, isWaiting {
+                    Text("Attachment changed. The approved copy no longer matches. Ask the agent to propose again.")
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                }
+            }
             if !usedSecretSummaries.isEmpty, model.isReview {
                 ProposeSendSecretUsedStrip(summaries: usedSecretSummaries)
             }
@@ -136,15 +156,19 @@ struct SendProposalEditDialog: View {
             subtitle = "Waiting for Cursor's reply. The draft stays as it is until Cursor proposes again."
             tint = Color.accentColor.opacity(0.08)
         case .sending:
-            title = "Sending via Apple Mail…"
-            subtitle = "Handing the message to Mail (Automation). Not waiting for Sent."
+            title = model.handoffMode == .send ? "Sending via Apple Mail…" : "Opening in Apple Mail…"
+            subtitle = model.handoffMode == .send
+                ? "Handing the message to Mail (Automation). Not waiting for Sent."
+                : "Opening a compose window in Apple Mail."
             tint = Color.accentColor.opacity(0.08)
         case .handedOff:
             title = "Handed to Apple Mail"
-            subtitle = "Mail accepted the send. It may take a moment to appear in Sent."
+            subtitle = model.handoffMode == .send
+                ? "Mail accepted the send. It may take a moment to appear in Sent."
+                : "Mail opened the message for you to review. It has not been sent."
             tint = Color.green.opacity(0.10)
         case let .failed(message):
-            title = "Mail refused the send"
+            title = message.hasPrefix("Attachment changed.") ? "Attachment changed" : "Apple Mail handoff failed"
             subtitle = message
             tint = Color.red.opacity(0.08)
         case .review:
@@ -647,11 +671,11 @@ struct SendProposalEditDialog: View {
                     }
                 Button("Open in Mail") { onOpenInMail(model.deliveredProposal()) }
                     .buttonStyle(AskPrimaryFooterButtonStyle(prominent: false))
-                    .disabled(!model.deliveredProposal().canDeliverSecretConstants)
+                    .disabled(!model.deliveredProposal().canDeliverSecretConstants || attachmentReview.verification != .valid)
                 Button(model.changes.isEmpty ? "Send" : "Send edited") { onSend(model.deliveredProposal(), model.sendPayload()) }
                     .buttonStyle(AskPrimaryFooterButtonStyle(prominent: !model.preferAskToLookDefault))
                     .modifier(DefaultActionWhen(!model.preferAskToLookDefault))
-                    .disabled(!model.deliveredProposal().canDeliverSecretConstants || !model.isReview && model.phase != .waitingRevise && model.phase != .waitingAttention)
+                    .disabled(!model.deliveredProposal().canDeliverSecretConstants || attachmentReview.verification != .valid || !model.isReview && model.phase != .waitingRevise && model.phase != .waitingAttention)
             }
         case .sending:
             Text("Working…").font(.caption).foregroundStyle(.secondary)
@@ -664,10 +688,8 @@ struct SendProposalEditDialog: View {
             }
         case .failed:
             HStack {
-                Button("Cancel") { onCancel() }
-                    .buttonStyle(AskPrimaryFooterButtonStyle(prominent: false))
                 Spacer()
-                Button("Try again") { onRetry(model.deliveredProposal()) }
+                Button("Close") { onCancel() }
                     .buttonStyle(AskPrimaryFooterButtonStyle(prominent: true))
             }
         }

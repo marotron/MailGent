@@ -75,7 +75,7 @@ git verify-tag v0.13.2
 git push origin v0.13.2
 ```
 
-Tag must be `v` + semver equal to `MARKETING_VERSION` (no `-alpha` suffix on the tag). `Scripts/release/dmg.sh` fails if `RELEASE_TAG` and `project.yml` disagree. Unsigned / lightweight tags are not ship tags.
+Tag must be `v` + semver equal to `MARKETING_VERSION` (no `-alpha` suffix on the tag). `Scripts/release/dmg.sh` fails if `RELEASE_TAG` and `project.yml` disagree or the candidate field is not `0`. Unsigned / lightweight tags are not ship tags.
 
 ### Runner steps (after tag push)
 

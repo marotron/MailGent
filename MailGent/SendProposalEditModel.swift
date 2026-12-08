@@ -39,6 +39,7 @@ final class SendProposalEditModel: ObservableObject {
         var pins: [ProposalPin]
         /// Agent-reported Ask/Rewrite outcomes keyed to the pins that produced this version.
         var results: [ProposalInstructionResult]
+        var attachments: [StagedMailAttachment]
     }
 
     enum DraftField: Equatable {
@@ -46,6 +47,7 @@ final class SendProposalEditModel: ObservableObject {
     }
 
     @Published var phase: Phase = .review
+    @Published var handoffMode: MailOutgoingMode = .send
     @Published var proposal: SendProposal
     @Published var toLine: String
     @Published var ccLine: String
@@ -78,12 +80,14 @@ final class SendProposalEditModel: ObservableObject {
 
     let constants: [SecretConstant]
     let agentID: String
+    let attachmentReview: SendProposalAttachmentReview
     private(set) var baseline: Baseline
 
     init(proposal: SendProposal, constants: [SecretConstant], agentID: String) {
         self.proposal = proposal
         self.constants = constants
         self.agentID = agentID
+        self.attachmentReview = SendProposalAttachmentReview(attachments: proposal.attachments)
         let base = Self.baseline(for: proposal, constants: constants, agentID: agentID)
         self.baseline = base
         self.toLine = ProposalEnvelopeDiff.join(base.to)
@@ -92,7 +96,7 @@ final class SendProposalEditModel: ObservableObject {
         self.subject = base.subject
         self.tokenizedBody = base.body
         self.plainTextUnlocked = !MailMIME.bodyLooksLikeHTML(base.body)
-        self.versions = [Self.version(1, origin: "Agent proposal", kind: "Agent proposal", from: base)]
+        self.versions = [Self.version(1, origin: "Agent proposal", kind: "Agent proposal", attachments: proposal.attachments, from: base)]
         self.viewingIndex = nil
     }
 
@@ -106,9 +110,9 @@ final class SendProposalEditModel: ObservableObject {
         case .review: "Send proposed mail?"
         case .waitingRevise: "Waiting for Cursor"
         case .waitingAttention: "Waiting for Cursor"
-        case .sending: "Sending…"
+        case .sending: handoffMode == .send ? "Sending…" : "Opening in Mail…"
         case .handedOff: "Handed to Mail"
-        case .failed: "Send failed"
+        case .failed: "Mail handoff failed"
         }
     }
 
@@ -375,7 +379,8 @@ final class SendProposalEditModel: ObservableObject {
             context: proposal.context,
             secretConstantSpans: spans,
             secretConstantMissing: missing,
-            tokenizedBody: tokenized
+            tokenizedBody: tokenized,
+            attachments: attachmentReview.attachments
         )
     }
 
@@ -387,7 +392,14 @@ final class SendProposalEditModel: ObservableObject {
         resolved: ProposeSendResolvedContext?,
         results: [ProposalInstructionResult] = []
     ) {
+        switch phase {
+        case .sending, .handedOff, .failed:
+            return
+        case .review, .waitingRevise, .waitingAttention:
+            break
+        }
         self.proposal = proposal
+        attachmentReview.replace(proposal.attachments)
         baseline = Self.baseline(for: proposal, constants: constants, agentID: agentID)
         toLine = ProposalEnvelopeDiff.join(baseline.to)
         ccLine = ProposalEnvelopeDiff.join(baseline.cc)
@@ -410,6 +422,7 @@ final class SendProposalEditModel: ObservableObject {
                 kind: kind,
                 pins: askPins,
                 results: results,
+                attachments: proposal.attachments,
                 from: baseline
             )
         )
@@ -470,12 +483,22 @@ final class SendProposalEditModel: ObservableObject {
     func stepBack() {
         guard canStepBack else { return }
         viewingIndex = (viewingIndex ?? versions.count - 1) - 1
+        attachmentReview.replace(versions[viewingIndex!].attachments)
     }
 
     func stepForward() {
         guard canStepForward else { return }
         let next = (viewingIndex ?? versions.count - 1) + 1
         viewingIndex = next >= versions.count - 1 ? nil : next
+        attachmentReview.replace(versions[next].attachments)
+    }
+
+    func removeAttachment(at index: Int) {
+        guard isReview else { return }
+        attachmentReview.remove(at: index)
+        let versionIndex = viewingIndex ?? versions.count - 1
+        guard versions.indices.contains(versionIndex) else { return }
+        versions[versionIndex].attachments = attachmentReview.attachments
     }
 
     func value(_ field: DraftField, in version: DraftVersion) -> String {
@@ -852,6 +875,7 @@ final class SendProposalEditModel: ObservableObject {
         kind: String? = nil,
         pins: [ProposalPin] = [],
         results: [ProposalInstructionResult] = [],
+        attachments: [StagedMailAttachment] = [],
         from base: Baseline
     ) -> DraftVersion {
         DraftVersion(
@@ -864,7 +888,8 @@ final class SendProposalEditModel: ObservableObject {
             origin: origin,
             kind: kind ?? origin,
             pins: pins,
-            results: results
+            results: results,
+            attachments: attachments
         )
     }
 
