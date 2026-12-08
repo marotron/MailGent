@@ -50,6 +50,13 @@ if [[ -n "${RELEASE_TAG:-}" ]]; then
     echo "error: tag ${RELEASE_TAG} (v${EXPECTED}) != MARKETING_VERSION ${VERSION} in project.yml" >&2
     exit 1
   fi
+  CANDIDATE="$(
+    sed -n 's/^[[:space:]]*INFOPLIST_KEY_MailGentReleaseCandidate:[[:space:]]*"\([0-9]*\)".*/\1/p' project.yml | head -1
+  )"
+  if [[ "$CANDIDATE" != "0" ]]; then
+    echo "error: a release tag requires MailGentReleaseCandidate 0 (got ${CANDIDATE:-missing})" >&2
+    exit 1
+  fi
 fi
 
 if [[ ! -f "$BG_PNG" ]]; then

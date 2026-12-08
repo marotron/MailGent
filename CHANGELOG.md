@@ -8,6 +8,8 @@ Release section headings use semver only (`## [0.4.0]`). **alpha** stays in READ
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-08
+
 ### Added
 
 - Attachment review: the send confirmation shows **Attachments · N** beneath the message, with each file’s name, size, original path, **Preview**, and a remove button; **Send** and **Open in Mail** wait for verification, and the strip warns that Apple Mail may use Mail Drop. Settings → General adds **Allow attachments from**, **Add folder…**, and per-agent **Allow attachments** switches, all off until configured.
