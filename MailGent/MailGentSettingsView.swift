@@ -33,9 +33,10 @@ struct MailGentSettingsView: View {
     @State private var notePresets: [String] = MailGentPreferences.proposeSendNotePresets
     @State private var referShortcut: ProposalReferShortcut = MailGentPreferences.proposeSendReferShortcut
     @State private var recordingReferShortcut = false
+    @State private var attachmentFolders: [AttachmentAccessPreferences.Folder] = []
     @State private var attachmentAllowedAgentIDs = Set<String>()
     @State private var attachmentError: String?
-    @State private var attachmentFolderUnavailable = false
+    @State private var attachmentFoldersUnreadable = false
 
     var body: some View {
         TabView {
@@ -117,40 +118,61 @@ struct MailGentSettingsView: View {
             Text(proposeSendHelp)
                 .foregroundStyle(.secondary)
                 .font(.callout)
-            attachmentFolderSettings
-            if agentMayProposeSend {
-                proposeSendHardTimeoutPicker
-            }
         }
     }
 
     private var attachmentFolderSettings: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("Attachment folder")
-                    .fontWeight(.semibold)
+                Text("Allow attachments from")
                 Spacer()
-                Button("Open folder") { openAttachmentFolder() }
+                Button("Add folder…") { chooseAttachmentFolder() }
             }
-            Text(AttachmentAccessPreferences().managedFolderURL.path)
-                .foregroundStyle(.secondary)
-                .font(.caption)
-                .textSelection(.enabled)
-            Text("Agents can propose files only from this folder. Previous folder selections no longer grant access; files are not moved or deleted.")
-                .foregroundStyle(.secondary)
-                .font(.caption)
-            if attachmentFolderUnavailable {
-                Text("Attachment folder unavailable. Attachment access is disabled.")
-                    .foregroundStyle(.red)
-                    .font(.caption)
+            if attachmentFolders.isEmpty {
+                Text("No folders allowed")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(attachmentFolders) { folder in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(folder.path)
+                                .font(.callout)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                            if let error = folder.error {
+                                Text(error)
+                                    .foregroundStyle(.red)
+                                    .font(.callout)
+                            }
+                        }
+                        Spacer()
+                        Button("Remove") {
+                            do {
+                                try AttachmentAccessPreferences().removeFolder(id: folder.id)
+                                reloadAttachmentAccess()
+                            } catch {
+                                attachmentError = error.localizedDescription
+                            }
+                        }
+                    }
+                }
             }
+            if attachmentFoldersUnreadable {
+                Button("Clear unreadable folder list") {
+                    AttachmentAccessPreferences().clearFolders()
+                    reloadAttachmentAccess()
+                }
+            }
+            Text("Choose folders for attachments. For a dedicated folder, consider ~/MailGent/Attachments. Files outside allowed folders are rejected.")
+                .foregroundStyle(.secondary)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
             if let attachmentError {
                 Text(attachmentError)
                     .foregroundStyle(.red)
                     .font(.callout)
             }
         }
-        .padding(.top, 12)
     }
 
     private var attachmentAgentSettings: some View {
@@ -191,11 +213,20 @@ struct MailGentSettingsView: View {
         )
     }
 
-    private func openAttachmentFolder() {
-        reloadAttachmentAccess()
-        guard !attachmentFolderUnavailable else { return }
-        if !NSWorkspace.shared.open(AttachmentAccessPreferences().managedFolderURL) {
-            attachmentError = "Could not open attachment folder."
+    private func chooseAttachmentFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Allow"
+        panel.message = "Choose a folder for attachments. Suggested: ~/MailGent/Attachments."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try AttachmentAccessPreferences().addFolder(url)
+            reloadAttachmentAccess()
+        } catch {
+            attachmentError = error.localizedDescription
         }
     }
 
@@ -205,12 +236,13 @@ struct MailGentSettingsView: View {
             pairedAgentIDs: Set(session.agents.pairedAgents.map(\.id))
         )
         do {
-            _ = try preferences.allowedRoots()
-            attachmentFolderUnavailable = false
+            attachmentFolders = try preferences.folders()
+            attachmentFoldersUnreadable = false
             attachmentError = nil
         } catch {
-            attachmentFolderUnavailable = true
-            attachmentError = nil
+            attachmentFolders = []
+            attachmentFoldersUnreadable = true
+            attachmentError = error.localizedDescription
         }
         session.agents.refreshAttachmentAccess()
     }
@@ -324,6 +356,10 @@ struct MailGentSettingsView: View {
                     .font(.callout)
                 }
                 proposeSendSettingsRow
+                attachmentFolderSettings
+                if agentMayProposeSend {
+                    proposeSendHardTimeoutPicker
+                }
                 secretConstantsSettingsRow
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Reveal accounts with no placements", isOn: $revealAccountsWithNoPlacements)

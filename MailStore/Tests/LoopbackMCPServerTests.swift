@@ -681,14 +681,24 @@ struct LoopbackMCPServerTests {
         for name in ["propose_send", "create_draft", "update_draft"] {
             let tool = try #require(tools.first { $0["name"] as? String == name })
             let description = try #require(tool["description"] as? String)
-            #expect(description.contains("~/Library/Application Support/MailGent/Attachments"))
+            #expect(description.contains("~/MailGent/Attachments"))
+            #expect(description.contains("approved in Settings"))
             #expect(description.contains("permission"))
             let schema = try #require(tool["inputSchema"] as? [String: Any])
             let properties = try #require(schema["properties"] as? [String: Any])
             let attachments = try #require(properties["attachments"] as? [String: Any])
             let guidance = try #require(attachments["description"] as? String)
             #expect(guidance.contains("absolute path"))
-            #expect(guidance.contains("~/Library/Application Support/MailGent/Attachments"))
+            #expect(guidance.contains("~/MailGent/Attachments"))
+            #expect(guidance.contains("not automatically approved"))
+            let items = try #require(attachments["items"] as? [String: Any])
+            let choices = try #require(items["oneOf"] as? [[String: Any]])
+            let stringChoice = try #require(choices.first { $0["type"] as? String == "string" })
+            #expect((stringChoice["description"] as? String)?.contains("approved") == true)
+            let objectChoice = try #require(choices.first { $0["type"] as? String == "object" })
+            let objectProperties = try #require(objectChoice["properties"] as? [String: Any])
+            let path = try #require(objectProperties["path"] as? [String: Any])
+            #expect((path["description"] as? String)?.contains("approved") == true)
         }
     }
 

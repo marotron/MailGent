@@ -430,9 +430,9 @@ class ProposeHTTPServer:
                                         "name": "propose_send",
                                         "description": (
                                             "Propose mail. Live MailGent requires attachment permission "
-                                            "for the local agent and absolute paths in "
-                                            "~/Library/Application Support/MailGent/Attachments "
-                                            "with ~ expanded. This fake does not enforce those checks. "
+                                            "for the local agent and absolute paths in an approved folder "
+                                            "(suggested: ~/MailGent/Attachments, with ~ expanded). "
+                                            "This fake does not enforce those checks. "
                                             "Envelope dedupe / already_sent / conflict."
                                         ),
                                         "inputSchema": {
@@ -447,9 +447,8 @@ class ProposeHTTPServer:
                                                 "attachments": {
                                                     "type": "array",
                                                     "description": (
-                                                        "Live MailGent: place files in the managed "
-                                                        "~/Library/Application Support/MailGent/Attachments "
-                                                        "folder and pass absolute paths with ~ expanded; "
+                                                        "Live MailGent: use an approved folder "
+                                                        "(suggested: ~/MailGent/Attachments) and pass absolute paths with ~ expanded; "
                                                         "attachment permission is per agent. This fake accepts "
                                                         "synthetic absolute paths and reads no files."
                                                     ),

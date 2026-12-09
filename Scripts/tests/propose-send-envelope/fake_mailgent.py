@@ -78,11 +78,12 @@ def self_check() -> int:
         description = schema.get("description", "")
         if (
             schema.get("type") != "array"
-            or "~/Library/Application Support/MailGent/Attachments" not in description
+            or "~/MailGent/Attachments" not in description
+            or "approved folder" not in description
             or "absolute paths" not in description
             or "per agent" not in description
         ):
-            return _fail("fake tool schema missing managed attachment guidance", propose)
+            return _fail("fake tool schema missing approved attachment folder guidance", propose)
         item_types = schema["items"]["oneOf"]
         object_type = next(item for item in item_types if item["type"] == "object")
         if object_type["required"] != ["path"] or set(object_type["properties"]) != {"path", "filename", "mimeType"}:

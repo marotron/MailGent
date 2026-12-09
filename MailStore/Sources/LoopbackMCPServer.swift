@@ -1893,14 +1893,14 @@ public struct LoopbackMCPServer {
     private func makeToolDescriptors() -> [[String: Any]] {
         let draftAttachmentsSchema: [String: Any] = [
             "type": "array",
-            "description": "Place files in MailGent's managed ~/Library/Application Support/MailGent/Attachments folder. Pass each file's absolute path with ~ expanded to the macOS home directory; do not pass ~ or a relative path. The local agent must have attachment permission. Each item is a path string or an object with path and optional filename and mimeType. filename changes the recipient-visible name; mimeType is advisory because Apple Mail chooses the actual MIME type.",
+            "description": "Use a folder approved in MailGent Settings; ~/MailGent/Attachments is a suggested dedicated folder, not automatically approved. Pass each file's absolute path with ~ expanded to the macOS home directory; do not pass ~ or a relative path. The local agent must have attachment permission. Each item is a path string or an object with path and optional filename and mimeType. filename changes the recipient-visible name; mimeType is advisory because Apple Mail chooses the actual MIME type.",
             "items": [
                 "oneOf": [
-                    ["type": "string", "description": "Absolute path to a file in MailGent's managed Attachments folder."],
+                    ["type": "string", "description": "Absolute path to a file in a folder approved in MailGent Settings."],
                     [
                         "type": "object",
                         "properties": [
-                            "path": ["type": "string", "description": "Absolute path to a file in MailGent's managed Attachments folder."],
+                            "path": ["type": "string", "description": "Absolute path to a file in a folder approved in MailGent Settings."],
                             "filename": ["type": "string", "description": "Optional recipient-visible filename."],
                             "mimeType": ["type": "string", "description": "Optional advisory MIME type."]
                         ],
@@ -2036,7 +2036,7 @@ public struct LoopbackMCPServer {
             [
                 "name": "propose_send",
                 "description":
-                    "Propose a message for human confirmation. Settings must allow proposing send; attachments require permission for this local agent and absolute paths to files in the managed ~/Library/Application Support/MailGent/Attachments folder (expand ~ to the macOS home directory). Optional attachments are copied and hashed before review. Returns status preparing_attachments or awaiting_user with proposalId; call await_propose_send with that same ID and do not retry while waiting or handing off. Apple Mail builds and sends the message; outcome send means handoff, not proof of delivery. A delivery_unknown status means check Mail before retrying. The human can remove attachments and ask for revision or attention; revise with revises.proposalId. No reply threading. Body may include allowlisted {{mg:name}} secret-constant placeholders. Optional experimental context requires Settings → Experimental → Propose-send context thread.",
+                    "Propose a message for human confirmation. Settings must allow proposing send; attachments require permission for this local agent and absolute paths to files in a folder approved in Settings (suggested: ~/MailGent/Attachments; expand ~ to the macOS home directory). Optional attachments are copied and hashed before review. Returns status preparing_attachments or awaiting_user with proposalId; call await_propose_send with that same ID and do not retry while waiting or handing off. Apple Mail builds and sends the message; outcome send means handoff, not proof of delivery. A delivery_unknown status means check Mail before retrying. The human can remove attachments and ask for revision or attention; revise with revises.proposalId. No reply threading. Body may include allowlisted {{mg:name}} secret-constant placeholders. Optional experimental context requires Settings → Experimental → Propose-send context thread.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -2126,7 +2126,7 @@ public struct LoopbackMCPServer {
             [
                 "name": "create_draft",
                 "description":
-                    "Create an in-memory MailGent draft and its first version; does not write Apple Mail. Optional attachments require permission for this local agent and absolute paths to files in the managed ~/Library/Application Support/MailGent/Attachments folder (expand ~ to the macOS home directory). Results include filename, byteCount and sha256, never private staged paths. Body may include allowlisted {{mg:name}} secret-constant placeholders.",
+                    "Create an in-memory MailGent draft and its first version; does not write Apple Mail. Optional attachments require permission for this local agent and absolute paths to files in a folder approved in Settings (suggested: ~/MailGent/Attachments; expand ~ to the macOS home directory). Results include filename, byteCount and sha256, never private staged paths. Body may include allowlisted {{mg:name}} secret-constant placeholders.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -2139,7 +2139,7 @@ public struct LoopbackMCPServer {
             [
                 "name": "update_draft",
                 "description":
-                    "Append a version to this agent's in-memory draft; does not write Apple Mail. Omit attachments to preserve the preceding snapshot, or supply an array to replace it (empty clears it). Attachments require permission for this local agent and absolute paths to files in the managed ~/Library/Application Support/MailGent/Attachments folder (expand ~ to the macOS home directory). Body may include allowlisted {{mg:name}} secret-constant placeholders.",
+                    "Append a version to this agent's in-memory draft; does not write Apple Mail. Omit attachments to preserve the preceding snapshot, or supply an array to replace it (empty clears it). Attachments require permission for this local agent and absolute paths to files in a folder approved in Settings (suggested: ~/MailGent/Attachments; expand ~ to the macOS home directory). Body may include allowlisted {{mg:name}} secret-constant placeholders.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
