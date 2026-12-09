@@ -99,6 +99,28 @@ import Testing
     #expect(try preferences.allowedRoots().isEmpty)
 }
 
+@Test func approvedAttachmentFoldersRemainIndependent() throws {
+    let suite = "AttachmentAccessTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let first = parent.appendingPathComponent("Attachments")
+    let second = parent.appendingPathComponent("Other")
+    try FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: parent) }
+
+    let preferences = AttachmentAccessPreferences(defaults: defaults)
+    try preferences.addFolder(first)
+    try preferences.addFolder(second)
+    let reloaded = AttachmentAccessPreferences(defaults: defaults)
+    let rows = try reloaded.folders()
+    #expect(rows.count == 2)
+    try reloaded.removeFolder(id: try #require(rows.first).id)
+    #expect(try reloaded.allowedRoots().map { $0.resolvingSymlinksInPath() } == [second.resolvingSymlinksInPath()])
+    #expect(FileManager.default.fileExists(atPath: first.path))
+}
+
 @Test func unavailableAttachmentFolderFailsClosedAndCanBeRemoved() throws {
     let suite = "AttachmentAccessTests.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))

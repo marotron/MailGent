@@ -6,7 +6,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/). While a line is a **rel
 
 Release section headings use semver only (`## [0.4.0]`). **alpha** stays in README / About / GitHub titles. **`-rc.N`** is display/MCP only — never in `MARKETING_VERSION` or ship tags.
 
-## [Unreleased]
+## [0.27.0] - 2026-12-09
+
+### Added
+
+- Control Center → Agents: each paired agent card adds **Show agent setup instructions** beneath the existing MCP controls, styled like **Show MCP config** with a trailing chevron. Click the label or chevron to expand the connection and safe-use guide; the label becomes **Hide agent setup instructions** and the chevron points down. **Copy instructions** remains visible below the control when collapsed and below the guide when expanded; **Instructions copied** confirms the action. The guide contains the local MCP URL but no Bearer; **Copy Bearer** and **Copy MCP config** remain separate.
+
+### Changed
+
+- Settings → General restores **Allow attachments from**, **Add folder…**, folder rows and **Remove** in a separate row; **Attachment folder** and **Open folder** are removed. The help text suggests `~/MailGent/Attachments`, but folders must be explicitly approved. **Allow attachments** remains per agent. Folder paths wrap, and **Human wait limit** has its own row. Earlier 0.27.0 candidates discarded saved folder approvals; re-add them if needed. Files are not moved or deleted.
 
 ## [0.26.0] - 2026-12-08
 

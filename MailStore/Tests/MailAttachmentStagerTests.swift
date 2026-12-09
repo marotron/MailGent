@@ -1,9 +1,52 @@
 import Darwin
 import Foundation
-import MailStore
+@testable import MailStore
 import Testing
 
 @Suite(.serialized) struct MailAttachmentStagerTests {
+    @Test func managedFolderAllowsOnlyItsOwnLibrarySubtree() throws {
+        let home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("MailGent-managed-test-\(UUID().uuidString)")
+        let managed = home.appendingPathComponent("Library/Application Support/MailGent/Attachments")
+        try FileManager.default.createDirectory(at: managed, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = managed.appendingPathComponent("report.txt")
+        try Data("safe".utf8).write(to: file)
+        let stager = MailAttachmentStager(allowedRoots: [managed.path], managedFolder: managed.path)
+        let batch = try stager.stage(paths: [file.path])
+        defer { try? batch.cleanup() }
+        #expect(try Data(contentsOf: URL(fileURLWithPath: batch.attachments[0].stagedPath)) == Data("safe".utf8))
+
+        for path in [
+            home.appendingPathComponent("Library/Application Support/MailGent/Attachments-other/report.txt").path,
+            home.appendingPathComponent("Library/Application Support/MailGent/pairing.json").path,
+            managed.appendingPathComponent("../pairing.txt").path,
+            managed.appendingPathComponent("Library/report.txt").path,
+            managed.appendingPathComponent("credentials.txt").path
+        ] {
+            #expect(throws: (any Error).self) { try stager.stage(paths: [path]) }
+        }
+        let nested = managed.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: nested, withDestinationURL: home)
+        #expect(throws: (any Error).self) { try stager.stage(paths: [nested.appendingPathComponent("report.txt").path]) }
+
+        let displaced = managed.deletingLastPathComponent().appendingPathComponent("displaced")
+        try FileManager.default.moveItem(at: managed, to: displaced)
+        try FileManager.default.createSymbolicLink(at: managed, withDestinationURL: displaced)
+        #expect(throws: (any Error).self) { try stager.stage(paths: [file.path]) }
+    }
+
+    @Test func libraryExceptionCannotBeGrantedByAnArbitraryAllowedRoot() throws {
+        let home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("MailGent-managed-test-\(UUID().uuidString)")
+        let unrelated = home.appendingPathComponent("Library/Other")
+        let managed = home.appendingPathComponent("Library/Application Support/MailGent/Attachments")
+        let stager = MailAttachmentStager(allowedRoots: [unrelated.path], managedFolder: managed.path)
+        #expect(throws: MailAttachmentStagingError.invalidPath) {
+            try stager.stage(paths: [unrelated.appendingPathComponent("file.txt").path])
+        }
+    }
+
     @Test func stagesPrivateCopyWithDigestAndExplicitCleanup() throws {
         let resolved = try #require(realpath(FileManager.default.temporaryDirectory.path, nil))
         let rootPath = String(cString: resolved) + "/MailGent-attachment-test-\(UUID().uuidString)"

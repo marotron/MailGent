@@ -1449,6 +1449,7 @@ private struct AgentPresetCard: View {
 
     @State private var confirmRevoke = false
     @State private var copiedHint: String?
+    @State private var showSetupInstructions = false
 
     private var paired: PairedAgentCredential? {
         session.agents.pairedCredential(named: preset.displayName)
@@ -1509,7 +1510,7 @@ private struct AgentPresetCard: View {
                     Button("Copy MCP config") {
                         copyToPasteboard(session.agents.configSnippet(for: paired), hint: "MCP config copied")
                     }
-                    if let copiedHint {
+                    if let copiedHint, copiedHint != "Instructions copied" {
                         Text(copiedHint)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
@@ -1518,6 +1519,57 @@ private struct AgentPresetCard: View {
                     Spacer(minLength: 0)
                     Button("Revoke credential", role: .destructive) {
                         confirmRevoke = true
+                    }
+                }
+
+                Divider()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        showSetupInstructions.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(showSetupInstructions ? "Hide agent setup instructions" : "Show agent setup instructions")
+                        Image(systemName: "chevron.right")
+                            .rotationEffect(.degrees(showSetupInstructions ? 90 : 0))
+                            .imageScale(.small)
+                    }
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .accessibilityValue(showSetupInstructions ? "Expanded" : "Collapsed")
+                if showSetupInstructions {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Paste these instructions into the agent. Credentials are copied separately.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ScrollView {
+                            Text(AgentSetupInstructions.text(
+                                agentName: preset.displayName,
+                                loopbackURL: session.agents.loopbackURL
+                            ))
+                            .font(.caption)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                        }
+                        .frame(height: 170)
+                    }
+                    .padding(.top, 6)
+                }
+                HStack(spacing: 8) {
+                    Button("Copy instructions") {
+                        copyToPasteboard(
+                            AgentSetupInstructions.text(
+                                agentName: preset.displayName,
+                                loopbackURL: session.agents.loopbackURL
+                            ),
+                            hint: "Instructions copied"
+                        )
+                    }
+                    if copiedHint == "Instructions copied" {
+                        Text("Instructions copied")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
                 }
             } else {

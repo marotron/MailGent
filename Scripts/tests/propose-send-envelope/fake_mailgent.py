@@ -74,8 +74,20 @@ def self_check() -> int:
         listed = mcp_call(url, "test", "tools/list", {})
         tools = listed["result"]["tools"]
         propose = next(tool for tool in tools if tool["name"] == "propose_send")
-        if propose["inputSchema"]["properties"].get("attachments", {}).get("type") != "array":
-            return _fail("fake tool schema missing attachments array", propose)
+        schema = propose["inputSchema"]["properties"].get("attachments", {})
+        description = schema.get("description", "")
+        if (
+            schema.get("type") != "array"
+            or "~/MailGent/Attachments" not in description
+            or "approved folder" not in description
+            or "absolute paths" not in description
+            or "per agent" not in description
+        ):
+            return _fail("fake tool schema missing approved attachment folder guidance", propose)
+        item_types = schema["items"]["oneOf"]
+        object_type = next(item for item in item_types if item["type"] == "object")
+        if object_type["required"] != ["path"] or set(object_type["properties"]) != {"path", "filename", "mimeType"}:
+            return _fail("fake attachment object schema changed", object_type)
         report["cases"].append({"name": "attachment_schema_discovery", "ok": True})
 
         # --- same envelope, different body → same proposalId ---
@@ -166,7 +178,7 @@ def self_check() -> int:
         # --- synthetically derive metadata without touching or returning paths ---
         attachments = [
             "/synthetic/résumé ☃.txt",
-            {"path": "/synthetic/other.txt", "filename": "名.txt"},
+            {"path": "/synthetic/other.txt", "filename": "名.txt", "mimeType": "text/plain"},
         ]
         attached = _propose(
             url, "test", to="fixture@example.com", subject="Attachments", body="x",
@@ -219,7 +231,10 @@ def self_check() -> int:
         empty = _propose(url, "test", to="empty@example.com", subject="Empty", body="x", attachments=[])
         if _await(url, "test", empty["proposalId"]).get("attachments") != []:
             return _fail("explicit empty attachment array not preserved")
-        for invalid in ("not-an-array", ["relative.txt"], [{"filename": "x"}], [42]):
+        for invalid in (
+            "not-an-array", ["relative.txt"], [{"filename": "x"}], [42],
+            [{"path": "/synthetic/x", "name": "x"}], [{"path": "/synthetic/x", "mimeType": 42}],
+        ):
             rejected = _propose(url, "test", to="invalid@example.com", subject="Invalid", body="x", attachments=invalid)
             if "error" not in rejected:
                 return _fail("invalid synthetic attachment accepted", rejected)

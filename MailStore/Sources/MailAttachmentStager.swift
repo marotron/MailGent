@@ -58,9 +58,18 @@ public struct MailAttachmentStager: Sendable {
     public static let maxFiles = 10
     public static let maxBytes: Int64 = 25 * 1024 * 1024
     private let allowedRoots: [String]
+    private let managedFolder: String
 
     public init(allowedRoots: [String]) {
         self.allowedRoots = allowedRoots
+        self.managedFolder = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/MailGent/Attachments", isDirectory: true).path
+    }
+
+    // Internal injection permits isolated tests without writing into the user's outbox.
+    init(allowedRoots: [String], managedFolder: String) {
+        self.allowedRoots = allowedRoots
+        self.managedFolder = managedFolder
     }
 
     /// Remove only our old temporary batches; recent copies may still be in use by Mail.
@@ -84,9 +93,13 @@ public struct MailAttachmentStager: Sendable {
 
     public func stage(files: [MailAttachmentInput]) throws -> StagedMailAttachments {
         guard files.count <= Self.maxFiles else { throw MailAttachmentStagingError.tooManyFiles }
-        let parsedRoots = try allowedRoots.map { try Self.validatedComponents($0) }
+        var managedComponents = managedFolder.split(separator: "/").map(String.init)
+        if managedComponents.first == "var" || managedComponents.first == "tmp" {
+            managedComponents.insert("private", at: 0)
+        }
+        let parsedRoots = try allowedRoots.map { try Self.validatedComponents($0, managedComponents: managedComponents) }
         let parsedPaths = try files.map { file -> [String] in
-            let components = try Self.validatedComponents(file.path)
+            let components = try Self.validatedComponents(file.path, managedComponents: managedComponents)
             guard parsedRoots.contains(where: {
                 components.count > $0.count && Array(components.prefix($0.count)) == $0
             }) else { throw MailAttachmentStagingError.outsideAllowedRoots }
@@ -155,7 +168,7 @@ public struct MailAttachmentStager: Sendable {
         "doc", "docx", "odt", "rtf", "pages", "xls", "xlsx", "ppt", "pptx", "zip"
     ]
 
-    private static func validatedComponents(_ path: String) throws -> [String] {
+    private static func validatedComponents(_ path: String, managedComponents: [String]) throws -> [String] {
         guard path.hasPrefix("/"), !path.hasSuffix("/"),
               !path.unicodeScalars.contains(where: {
                   CharacterSet.controlCharacters.contains($0) || $0.properties.generalCategory == .format
@@ -171,10 +184,17 @@ public struct MailAttachmentStager: Sendable {
             components.insert("private", at: 0)
         }
         let lowered = components.map { $0.lowercased() }
-        let forbidden: Set<String> = ["library", "keychains", "secrets", "credentials"]
+        let forbidden: Set<String> = ["keychains", "secrets", "credentials"]
         let baseName = (lowered.last! as NSString).deletingPathExtension
         let sensitiveNames: Set<String> = ["credentials", "credential", "password", "passwords", "secret", "secrets", "private_key", "private-key", "token", "tokens"]
+        let managedLibraryIndex = managedComponents.count - 4
+        let inManagedFolder = managedLibraryIndex >= 0
+            && components.starts(with: managedComponents)
+            && managedComponents.suffix(4).elementsEqual(["Library", "Application Support", "MailGent", "Attachments"])
         guard !lowered.contains(where: { forbidden.contains($0) }),
+              !lowered.enumerated().contains(where: { index, component in
+                  component == "library" && !(inManagedFolder && index == managedLibraryIndex)
+              }),
               !sensitiveNames.contains(baseName), !baseName.hasPrefix("id_rsa"),
               !baseName.hasPrefix("id_ed25519"), !baseName.hasPrefix("id_ecdsa"),
               !baseName.hasPrefix("id_dsa"),
