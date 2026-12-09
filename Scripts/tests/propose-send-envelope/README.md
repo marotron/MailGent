@@ -19,6 +19,7 @@ python3 Scripts/tests/propose-send-envelope/fake_mailgent.py --self-check
 | Ambiguous handoff | `delivery_unknown`; duplicate is blocked |
 | After `cancel` | New `propose_send` allowed |
 | Soft `await_propose_send` | Returns `awaiting_user` under client budget |
+| Attachment schema discovery | Managed folder, absolute-path and per-agent permission guidance; existing `path` / `filename` / `mimeType` object shape |
 | Legacy proposal without attachments | Existing `send` result remains unchanged |
 | Synthetic string and `{path, filename}` attachments | `preparing_attachments`, then Unicode filename-only fake metadata; no source paths |
 | Other bearer awaits an attachment proposal | Same error as an unknown ID; owner can still await |
@@ -29,7 +30,7 @@ Report: `/tmp/propose-send-envelope-fake-mailgent.json`.
 
 The fake accepts syntactically absolute paths without opening them. Its `attachments: [{filename}]`
 await metadata is illustrative, not a claim about the live app's exact response shape.
-It uses synthetic path-derived identities, not real content hashes. It does not check existence, allowed roots, symlinks, permissions, bytes, staging, or delivery.
+It uses synthetic path-derived identities, not real content hashes. It does not check existence, the managed folder, symlinks, per-agent or filesystem permissions, bytes, staging, or delivery. Schema checks cover the fake's advertised guidance, not the live server's descriptor.
 Its `send` outcome is simulated and never sends mail.
 
 ## Optional live fake
@@ -50,8 +51,11 @@ cd Scripts/mcp-tester && npm install && npm run tauri dev
 Point URL at live MailGent (`8788`) or this fake (`8799`). Use shortcuts
 **Propose send** / **Await propose (last proposalId)** for envelope dogfood.
 **Propose with attachments…** selects `propose_send` and fills **Arguments (JSON)**.
-Replace the empty attachment path with absolute paths or `{path, filename}` objects;
-review the recipient and call the prepared proposal manually.
+For live MailGent, enable attachment permission for the paired agent and place
+synthetic files in `~/Library/Application Support/MailGent/Attachments`. Replace
+the empty attachment path with an absolute path (expand `~`) or an object with
+`path` and optional `filename` / `mimeType`; review the recipient and call the
+prepared proposal manually. The fake accepts synthetic absolute paths anywhere.
 
 See [`Scripts/mcp-tester/README.md`](../../mcp-tester/README.md).
 

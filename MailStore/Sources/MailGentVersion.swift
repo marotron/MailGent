@@ -4,7 +4,7 @@ import Foundation
 /// Keep in sync with `project.yml` (`MARKETING_VERSION`, `INFOPLIST_KEY_MailGentReleaseCandidate`).
 public enum MailGentVersion {
     /// Apple `CFBundleShortVersionString` — three period-separated integers only.
-    public static let marketing = "0.26.0"
+    public static let marketing = "0.27.0"
 
     /// `0` = shipped marketing line; `N > 0` → SemVer pre-release `marketing-rc.N`.
     public static let releaseCandidate = 0

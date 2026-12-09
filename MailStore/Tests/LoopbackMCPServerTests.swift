@@ -675,6 +675,21 @@ struct LoopbackMCPServerTests {
         #expect(response.body.contains("\"name\":\"set_source\""))
         // Always listed (even when master toggle off) so MCP clients need not reconnect.
         #expect(response.body.contains("\"name\":\"list_secrets\""))
+        let json = try #require(JSONSerialization.jsonObject(with: Data(response.body.utf8)) as? [String: Any])
+        let result = try #require(json["result"] as? [String: Any])
+        let tools = try #require(result["tools"] as? [[String: Any]])
+        for name in ["propose_send", "create_draft", "update_draft"] {
+            let tool = try #require(tools.first { $0["name"] as? String == name })
+            let description = try #require(tool["description"] as? String)
+            #expect(description.contains("~/Library/Application Support/MailGent/Attachments"))
+            #expect(description.contains("permission"))
+            let schema = try #require(tool["inputSchema"] as? [String: Any])
+            let properties = try #require(schema["properties"] as? [String: Any])
+            let attachments = try #require(properties["attachments"] as? [String: Any])
+            let guidance = try #require(attachments["description"] as? String)
+            #expect(guidance.contains("absolute path"))
+            #expect(guidance.contains("~/Library/Application Support/MailGent/Attachments"))
+        }
     }
 
     @Test func listSecretsErrorsWhenDisabled() async throws {

@@ -8,6 +8,13 @@ Release section headings use semver only (`## [0.4.0]`). **alpha** stays in READ
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-09
+
+### Breaking
+
+- Settings → General replaces **Allow attachments from**, **Add folder…**, folder rows and **Remove** with **Attachment folder**, its managed Application Support path and **Open folder**. Existing **Allow attachments** switches remain unchanged. Previously selected folders no longer grant access; their files are not moved or deleted. If the managed folder is unavailable, Settings shows **Attachment folder unavailable. Attachment access is disabled.**
+- MCP attachment paths for `propose_send`, `create_draft` and `update_draft` must now be absolute paths inside `~/Library/Application Support/MailGent/Attachments` (with `~` expanded). Previously configured folders are no longer accepted.
+
 ## [0.26.0] - 2026-12-08
 
 ### Added

@@ -33,10 +33,9 @@ struct MailGentSettingsView: View {
     @State private var notePresets: [String] = MailGentPreferences.proposeSendNotePresets
     @State private var referShortcut: ProposalReferShortcut = MailGentPreferences.proposeSendReferShortcut
     @State private var recordingReferShortcut = false
-    @State private var attachmentFolders: [AttachmentAccessPreferences.Folder] = []
     @State private var attachmentAllowedAgentIDs = Set<String>()
     @State private var attachmentError: String?
-    @State private var attachmentFoldersUnreadable = false
+    @State private var attachmentFolderUnavailable = false
 
     var body: some View {
         TabView {
@@ -118,71 +117,40 @@ struct MailGentSettingsView: View {
             Text(proposeSendHelp)
                 .foregroundStyle(.secondary)
                 .font(.callout)
+            attachmentFolderSettings
             if agentMayProposeSend {
                 proposeSendHardTimeoutPicker
             }
-            attachmentFolderSettings
         }
     }
 
     private var attachmentFolderSettings: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Allow attachments from")
+                Text("Attachment folder")
                     .fontWeight(.semibold)
                 Spacer()
-                Button("Add folder…") { chooseAttachmentFolder() }
+                Button("Open folder") { openAttachmentFolder() }
             }
-            if attachmentFolders.isEmpty {
-                HStack {
-                    Text("No folders allowed")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Remove") {}
-                        .disabled(true)
-                }
-            } else {
-                ForEach(attachmentFolders) { folder in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(folder.path)
-                                .lineLimit(2)
-                                .truncationMode(.middle)
-                                .textSelection(.enabled)
-                            if let error = folder.error {
-                                Text(error)
-                                    .foregroundStyle(.red)
-                                    .font(.caption)
-                            }
-                        }
-                        Spacer()
-                        Button("Remove") {
-                            do {
-                                try AttachmentAccessPreferences().removeFolder(id: folder.id)
-                                reloadAttachmentAccess()
-                            } catch {
-                                attachmentError = error.localizedDescription
-                            }
-                        }
-                    }
-                }
-            }
-            if attachmentFoldersUnreadable {
-                Button("Clear unreadable folder list") {
-                    AttachmentAccessPreferences().clearFolders()
-                    reloadAttachmentAccess()
-                }
-            }
-            Text("Opt in to folders before agents can propose files. Files outside allowed folders are rejected.")
+            Text(AttachmentAccessPreferences().managedFolderURL.path)
                 .foregroundStyle(.secondary)
-                .font(.callout)
+                .font(.caption)
+                .textSelection(.enabled)
+            Text("Agents can propose files only from this folder. Previous folder selections no longer grant access; files are not moved or deleted.")
+                .foregroundStyle(.secondary)
+                .font(.caption)
+            if attachmentFolderUnavailable {
+                Text("Attachment folder unavailable. Attachment access is disabled.")
+                    .foregroundStyle(.red)
+                    .font(.caption)
+            }
             if let attachmentError {
                 Text(attachmentError)
                     .foregroundStyle(.red)
                     .font(.callout)
             }
         }
-        .padding(.top, 6)
+        .padding(.top, 12)
     }
 
     private var attachmentAgentSettings: some View {
@@ -223,19 +191,11 @@ struct MailGentSettingsView: View {
         )
     }
 
-    private func chooseAttachmentFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Add folder"
-        panel.message = "Choose a folder agents may propose attachments from."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try AttachmentAccessPreferences().addFolder(url)
-            reloadAttachmentAccess()
-        } catch {
-            attachmentError = error.localizedDescription
+    private func openAttachmentFolder() {
+        reloadAttachmentAccess()
+        guard !attachmentFolderUnavailable else { return }
+        if !NSWorkspace.shared.open(AttachmentAccessPreferences().managedFolderURL) {
+            attachmentError = "Could not open attachment folder."
         }
     }
 
@@ -245,15 +205,12 @@ struct MailGentSettingsView: View {
             pairedAgentIDs: Set(session.agents.pairedAgents.map(\.id))
         )
         do {
-            attachmentFolders = try preferences.folders()
-            attachmentFoldersUnreadable = false
             _ = try preferences.allowedRoots()
+            attachmentFolderUnavailable = false
             attachmentError = nil
         } catch {
-            // Keep individual unavailable rows removable, but deny all roots.
-            attachmentFoldersUnreadable = (try? preferences.folders()) == nil
-            if attachmentFoldersUnreadable { attachmentFolders = [] }
-            attachmentError = error.localizedDescription
+            attachmentFolderUnavailable = true
+            attachmentError = nil
         }
         session.agents.refreshAttachmentAccess()
     }
@@ -292,7 +249,7 @@ struct MailGentSettingsView: View {
     }
 
     private var proposeSendHelp: String {
-        "Off by default. When on, a paired agent may call MCP propose_send; you confirm Send, Open in Mail, or Cancel before Apple Mail is touched. The agent waits via await_propose_send — MailGent never auto-sends."
+        "You confirm Send, Open in Mail, or Cancel before Apple Mail is touched."
     }
 
     private var mailSyncSettingsRows: some View {
@@ -518,6 +475,9 @@ struct MailGentSettingsView: View {
             reloadAttachmentAccess()
         }
         .onChange(of: session.agents.pairedAgents.map(\.id)) { _, _ in
+            reloadAttachmentAccess()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             reloadAttachmentAccess()
         }
     }
