@@ -99,7 +99,7 @@ import Testing
     #expect(try preferences.allowedRoots().isEmpty)
 }
 
-@Test func approvedAttachmentFoldersRemainIndependent() throws {
+@Test func selectingAttachmentFolderReplacesPreviousApproval() throws {
     let suite = "AttachmentAccessTests.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
@@ -115,10 +115,35 @@ import Testing
     try preferences.addFolder(second)
     let reloaded = AttachmentAccessPreferences(defaults: defaults)
     let rows = try reloaded.folders()
-    #expect(rows.count == 2)
-    try reloaded.removeFolder(id: try #require(rows.first).id)
+    #expect(rows.count == 1)
     #expect(try reloaded.allowedRoots().map { $0.resolvingSymlinksInPath() } == [second.resolvingSymlinksInPath()])
     #expect(FileManager.default.fileExists(atPath: first.path))
+}
+
+@Test func multipleLegacyAttachmentFoldersFailClosedUntilChosen() throws {
+    let suite = "AttachmentAccessTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let first = parent.appendingPathComponent("First")
+    let second = parent.appendingPathComponent("Second")
+    try FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let preferences = AttachmentAccessPreferences(defaults: defaults)
+    let key = "attachmentAccessFolderBookmarks"
+    try preferences.addFolder(first)
+    let firstData = try #require(defaults.data(forKey: key))
+    let firstRows = try #require(JSONSerialization.jsonObject(with: firstData) as? [[String: Any]])
+    try preferences.addFolder(second)
+    let secondData = try #require(defaults.data(forKey: key))
+    let secondRows = try #require(JSONSerialization.jsonObject(with: secondData) as? [[String: Any]])
+    defaults.set(try JSONSerialization.data(withJSONObject: firstRows + secondRows), forKey: key)
+    #expect(try preferences.folders().count == 2)
+    #expect(throws: (any Error).self) { try preferences.allowedRoots() }
+    try preferences.addFolder(first)
+    #expect(try preferences.allowedRoots().map { $0.resolvingSymlinksInPath() } == [first.resolvingSymlinksInPath()])
+    #expect(FileManager.default.fileExists(atPath: second.path))
 }
 
 @Test func unavailableAttachmentFolderFailsClosedAndCanBeRemoved() throws {
@@ -177,6 +202,11 @@ import Testing
 
     try access.refresh(preferences: preferences, pairedAgentIDs: [agent.id], setPermissions: host.setAttachmentPermissions)
     #expect(host.attachmentRoots(for: agent) == [folder.standardizedFileURL.resolvingSymlinksInPath().path])
+    #expect(host.permitsAttachmentPaths([folder.appendingPathComponent("first.txt").path], for: agent))
+    #expect(!host.permitsAttachmentPaths([folder.path + "-other/first.txt"], for: agent))
+    host.setAttachmentPermissions(agentIDs: [agent.id], allowedRoots: [folder.path, folder.path + "-other"])
+    #expect(host.attachmentRoots(for: agent) == nil)
+    #expect(!host.permitsAttachmentPaths([folder.appendingPathComponent("first.txt").path], for: agent))
     try access.refresh(preferences: preferences, pairedAgentIDs: [], setPermissions: host.setAttachmentPermissions)
     #expect(host.attachmentRoots(for: agent) == nil)
     try access.refresh(preferences: preferences, pairedAgentIDs: [agent.id], setPermissions: host.setAttachmentPermissions)

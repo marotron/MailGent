@@ -27,6 +27,7 @@ struct AgentSetupInstructionsTests {
         #expect(instructions.contains("rather than proposing again"))
         #expect(instructions.contains("~/MailGent/Attachments"))
         #expect(instructions.contains("not automatically approved"))
-        #expect(instructions.contains("approve a folder"))
+        #expect(instructions.contains("approve one folder"))
+        #expect(instructions.contains("paths relative to that folder"))
     }
 }

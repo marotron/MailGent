@@ -106,8 +106,8 @@ def _fake_attachment_metadata(value: Any) -> list[dict[str, str]]:
             raise ValueError("invalid attachment object")
         path = item if isinstance(item, str) else item.get("path") if isinstance(item, dict) else None
         filename = item.get("filename") if isinstance(item, dict) else None
-        if not isinstance(path, str) or not path.startswith("/") or not PurePosixPath(path).name:
-            raise ValueError("attachment path must be absolute")
+        if not isinstance(path, str) or not path or not PurePosixPath(path).name:
+            raise ValueError("attachment path must be non-empty")
         if filename is not None and (not isinstance(filename, str) or not filename):
             raise ValueError("attachment filename must be a non-empty string")
         # Never echo supplied directories, even if a filename override contains one.
@@ -430,7 +430,7 @@ class ProposeHTTPServer:
                                         "name": "propose_send",
                                         "description": (
                                             "Propose mail. Live MailGent requires attachment permission "
-                                            "for the local agent and absolute paths in an approved folder "
+                                            "for the local agent and relative or absolute paths in one approved folder "
                                             "(suggested: ~/MailGent/Attachments, with ~ expanded). "
                                             "This fake does not enforce those checks. "
                                             "Envelope dedupe / already_sent / conflict."
@@ -448,9 +448,9 @@ class ProposeHTTPServer:
                                                     "type": "array",
                                                     "description": (
                                                         "Live MailGent: use an approved folder "
-                                                        "(suggested: ~/MailGent/Attachments) and pass absolute paths with ~ expanded; "
+                                                        "(suggested: ~/MailGent/Attachments) and pass relative paths or absolute paths with ~ expanded; "
                                                         "attachment permission is per agent. This fake accepts "
-                                                        "synthetic absolute paths and reads no files."
+                                                        "synthetic paths and reads no files."
                                                     ),
                                                     "items": {
                                                         "oneOf": [

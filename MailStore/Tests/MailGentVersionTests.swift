@@ -12,9 +12,9 @@ struct MailGentVersionTests {
     }
 
     @Test func currentConstantsMatchSemVerProgression() {
-        #expect(MailGentVersion.marketing == "0.27.0")
+        #expect(MailGentVersion.marketing == "0.28.0")
         #expect(MailGentVersion.releaseCandidate == 0)
-        #expect(MailGentVersion.label == "0.27.0")
+        #expect(MailGentVersion.label == "0.28.0")
         #expect(!MailGentVersion.isCandidate)
     }
 }

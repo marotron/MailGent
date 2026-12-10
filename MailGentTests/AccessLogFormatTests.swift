@@ -1,8 +1,65 @@
+import Foundation
 import MailStore
 import Testing
 @testable import MailGent
 
 struct AccessLogFormatTests {
+    @Test func entriesForAgentIncludesOnlySelectedExistingCallsInLogOrder() {
+        let entries = [
+            AuditEntry(id: "new", kind: .get, agentID: "a", agentName: "Agent"),
+            AuditEntry(id: "middle", kind: .list, agentID: "a", agentName: "Agent"),
+            AuditEntry(id: "old", kind: .status, agentID: "a", agentName: "Agent")
+        ]
+        let selected = AccessLogFormat.entriesForAgent(entries, selectedIDs: ["old", "new", "deleted"])
+        #expect(selected.map(\.id) == ["new", "old"])
+        #expect(AccessLogFormat.entriesForAgent(entries, selectedIDs: []).isEmpty)
+    }
+
+    @Test func copyForAgentIncludesRecordedRequestsAndResponsesInOrder() {
+        let entries = [
+            AuditEntry(
+                kind: .get,
+                agentID: "a",
+                agentName: "Example agent",
+                at: Date(timeIntervalSince1970: 0),
+                requestSummary: #"{"id":"one"}"#,
+                responseSummary: "{\n  \"body\": \"example\"\n}"
+            ),
+            AuditEntry(
+                kind: .getAttachment,
+                agentID: "a",
+                agentName: "Example agent",
+                at: Date(timeIntervalSince1970: 1),
+                requestSummary: "{}",
+                responseSummary: ""
+            )
+        ]
+        #expect(AccessLogFormat.copyForAgent(entries) == """
+        1970-01-01T00:00:00Z · Example agent · get
+        Request: {"id":"one"}
+        Response: {
+          "body": "example"
+        }
+
+        1970-01-01T00:00:01Z · Example agent · get_attachment
+        Request: {}
+        Response: (not recorded)
+        """)
+        #expect(AccessLogFormat.copyForAgent([]).isEmpty)
+    }
+
+    @Test func copyForAgentMarksMissingRequestWithoutInventingData() {
+        let entry = AuditEntry(
+            kind: .status,
+            agentID: "a",
+            agentName: "Agent",
+            at: Date(timeIntervalSince1970: 0),
+            responseSummary: #"{"status":"ready"}"#
+        )
+        #expect(AccessLogFormat.copyForAgent([entry]).contains("Request: (not recorded)"))
+        #expect(AccessLogFormat.copyForAgent([entry]).contains(#"Response: {"status":"ready"}"#))
+    }
+
     @Test func emptyJSONObjectHasNoPrettyPairs() {
         #expect(AccessLogFormat.jsonPairs("{}")?.isEmpty == true)
         #expect(AccessLogFormat.jsonPairs("{ }")?.isEmpty == true)

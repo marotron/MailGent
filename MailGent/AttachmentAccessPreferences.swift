@@ -37,7 +37,9 @@ struct AttachmentAccessPreferences {
     /// Fails closed if any saved bookmark is stale, missing, or no longer a directory.
     /// Callers must balance security-scoped access when using a returned URL.
     func allowedRoots() throws -> [URL] {
-        try folders().map { folder in
+        let saved = try folders()
+        guard saved.count <= 1 else { throw AttachmentAccessError.multipleFolders }
+        return try saved.map { folder in
             guard let url = folder.url else {
                 throw AttachmentAccessError.folderUnavailable(folder.path)
             }
@@ -50,8 +52,8 @@ struct AttachmentAccessPreferences {
             throw AttachmentAccessError.notFolder
         }
         let canonicalURL = url.standardizedFileURL.resolvingSymlinksInPath()
-        var saved = try bookmarks()
-        if try folders().contains(where: { $0.url?.standardizedFileURL.resolvingSymlinksInPath() == canonicalURL }) {
+        let saved = try bookmarks()
+        if saved.count == 1, try folders().contains(where: { $0.url?.standardizedFileURL.resolvingSymlinksInPath() == canonicalURL }) {
             return
         }
         let data: Data
@@ -60,8 +62,7 @@ struct AttachmentAccessPreferences {
         } catch {
             data = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
         }
-        saved.append(Bookmark(id: UUID().uuidString, path: url.path, data: data))
-        try save(saved)
+        try save([Bookmark(id: UUID().uuidString, path: url.path, data: data)])
     }
 
     func removeFolder(id: String) throws {
@@ -192,6 +193,7 @@ private enum AttachmentAccessError: LocalizedError {
     case agentNotPaired
     case notFolder
     case invalidSavedFolders
+    case multipleFolders
     case folderUnavailable(String)
 
     var errorDescription: String? {
@@ -202,6 +204,8 @@ private enum AttachmentAccessError: LocalizedError {
             "Choose a folder for attachment access."
         case .invalidSavedFolders:
             "Saved attachment folders could not be read. Clear the list and add them again."
+        case .multipleFolders:
+            "Choose one attachment folder. Attachment access is disabled until then."
         case .folderUnavailable(let path):
             "Attachment folder is unavailable or needs to be selected again: \(path)"
         }

@@ -1,3 +1,4 @@
+import AppKit
 import MailStore
 import SwiftUI
 
@@ -6,6 +7,9 @@ struct AccessLogView: View {
     var initialSelection: String?
 
     @State private var selectedID: String?
+    @State private var isSelectingForAgent = false
+    @State private var selectedForAgent: Set<String> = []
+    @State private var copyStatus = ""
     @State private var agentFilter = AgentFilter.all
     @State private var kindFilter = KindFilter.all
     @State private var timeFilter = TimeFilter.all
@@ -71,6 +75,10 @@ struct AccessLogView: View {
         filtered.first { $0.id == selectedID }
     }
 
+    private var entriesForAgent: [AuditEntry] {
+        AccessLogFormat.entriesForAgent(entries, selectedIDs: selectedForAgent)
+    }
+
     private var isLargeStore: Bool {
         AccessLogFormat.isLargeStore(count: storedCount, bytes: storedBytes)
     }
@@ -83,7 +91,7 @@ struct AccessLogView: View {
                     Text(name).tag(AgentFilter.named(name))
                 }
             }
-            .frame(maxWidth: 160)
+            .frame(maxWidth: 120)
 
             Picker("Type", selection: $kindFilter) {
                 Text("All types").tag(KindFilter.all)
@@ -91,18 +99,18 @@ struct AccessLogView: View {
                     Text(kind.badgeTitle).tag(KindFilter.kind(kind))
                 }
             }
-            .frame(maxWidth: 140)
+            .frame(maxWidth: 110)
 
             Picker("Time", selection: $timeFilter) {
                 ForEach(TimeFilter.allCases) { filter in
                     Text(filter.title).tag(filter)
                 }
             }
-            .frame(maxWidth: 140)
+            .frame(maxWidth: 110)
 
             TextField("Request or response", text: $wordQuery)
                 .textFieldStyle(.roundedBorder)
-                .frame(minWidth: 140, maxWidth: 240)
+                .frame(minWidth: 100, maxWidth: 180)
                 .help("Match words in request or response. All words must match.")
 
             Spacer(minLength: 8)
@@ -111,6 +119,31 @@ struct AccessLogView: View {
                 .font(.caption)
                 .foregroundStyle(isLargeStore ? Color.orange : Color.secondary)
                 .help("Full stored log: \(storedCount) entries, \(storedBytesLabel)")
+
+            if isSelectingForAgent {
+                Text("\(selectedForAgent.count) selected")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                Button("Copy for Agent", action: copyForAgent)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(selectedForAgent.isEmpty)
+                    .help("Copy recorded requests and responses, which may contain private mail.")
+                Button("Clear") {
+                    selectedForAgent.removeAll()
+                    copyStatus = ""
+                }
+                .disabled(selectedForAgent.isEmpty)
+                Button("Cancel") {
+                    isSelectingForAgent = false
+                    selectedForAgent.removeAll()
+                    copyStatus = ""
+                }
+            } else {
+                Button("Select for Agent") {
+                    isSelectingForAgent = true
+                }
+            }
         }
         .controlSize(.small)
         .pickerStyle(.menu)
@@ -164,8 +197,33 @@ struct AccessLogView: View {
                 )
             } else {
                 List(filtered, selection: $selectedID) { entry in
-                    AccessLogRow(entry: entry)
-                        .tag(entry.id)
+                    HStack(spacing: 6) {
+                        if isSelectingForAgent {
+                            Toggle(
+                                "Select \(entry.kind.badgeTitle) for agent",
+                                isOn: Binding(
+                                    get: { selectedForAgent.contains(entry.id) },
+                                    set: { isSelected in
+                                        setSelectedForAgent(entry.id, isSelected: isSelected)
+                                    }
+                                )
+                            )
+                            .labelsHidden()
+                            .toggleStyle(.checkbox)
+                        }
+                        AccessLogRow(entry: entry)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                selectedID = entry.id
+                                if isSelectingForAgent {
+                                    setSelectedForAgent(
+                                        entry.id,
+                                        isSelected: !selectedForAgent.contains(entry.id)
+                                    )
+                                }
+                            }
+                    }
+                    .tag(entry.id)
                 }
                 .listStyle(.sidebar)
             }
@@ -174,14 +232,69 @@ struct AccessLogView: View {
 
     @ViewBuilder
     private var detailPane: some View {
-        if let entry = selectedEntry {
-            AccessLogDetail(session: session, entry: entry)
+        VStack(spacing: 0) {
+            if let entry = selectedEntry {
+                AccessLogDetail(session: session, entry: entry)
+            } else {
+                ContentUnavailableView(
+                    "Select a request",
+                    systemImage: "doc.text.magnifyingglass",
+                    description: Text("Pick a row to inspect request and response.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if isSelectingForAgent {
+                copyPreview
+            }
+        }
+    }
+
+    private var copyPreview: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Copied data may contain private mail. Recorded values may be incomplete or altered.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if !selectedForAgent.isEmpty {
+                let hiddenCount = selectedForAgent.subtracting(Set(filtered.map(\.id))).count
+                Text("Copy preview · \(selectedForAgent.count) selected\(hiddenCount > 0 ? " · \(hiddenCount) hidden by filter" : "")")
+                    .font(.caption.weight(.semibold))
+                ScrollView {
+                    Text(AccessLogFormat.copyForAgent(entriesForAgent))
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 120)
+            }
+            if !copyStatus.isEmpty {
+                Text(copyStatus)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(.bar)
+    }
+
+    private func setSelectedForAgent(_ id: String, isSelected: Bool) {
+        if isSelected {
+            selectedForAgent.insert(id)
         } else {
-            ContentUnavailableView(
-                "Select a request",
-                systemImage: "doc.text.magnifyingglass",
-                description: Text("Pick a row to inspect request and response.")
-            )
+            selectedForAgent.remove(id)
+        }
+        copyStatus = ""
+    }
+
+    private func copyForAgent() {
+        let selected = entriesForAgent
+        guard !selected.isEmpty else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        if pasteboard.setString(AccessLogFormat.copyForAgent(selected), forType: .string) {
+            copyStatus = "Copied \(selected.count) recorded calls."
+        } else {
+            copyStatus = "Clipboard unavailable. Select the preview text to copy."
         }
     }
 
@@ -194,6 +307,7 @@ struct AccessLogView: View {
     }
 
     private func reconcileSelection() {
+        selectedForAgent.formIntersection(Set(entries.map(\.id)))
         if case .named(let name) = agentFilter, !agentNames.contains(name) {
             agentFilter = .all
             return
@@ -1187,6 +1301,23 @@ private struct CollapsibleAuditMessage: View {
 }
 
 enum AccessLogFormat {
+    static func entriesForAgent(_ entries: [AuditEntry], selectedIDs: Set<String>) -> [AuditEntry] {
+        entries.filter { selectedIDs.contains($0.id) }
+    }
+
+    static func copyForAgent(_ entries: [AuditEntry]) -> String {
+        let formatter = ISO8601DateFormatter()
+        return entries.map { entry in
+            let request = entry.requestSummary.isEmpty ? "(not recorded)" : entry.requestSummary
+            let response = entry.responseSummary.isEmpty ? "(not recorded)" : entry.responseSummary
+            return """
+            \(formatter.string(from: entry.at)) · \(entry.agentName) · \(entry.kind.rawValue)
+            Request: \(request)
+            Response: \(response)
+            """
+        }.joined(separator: "\n\n")
+    }
+
     static func searchTexts(_ entry: AuditEntry) -> [String] {
         var texts = [entry.detail, entry.requestSummary, entry.responseSummary]
         if case .error(let message) = entry.outcome {

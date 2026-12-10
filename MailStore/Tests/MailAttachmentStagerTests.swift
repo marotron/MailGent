@@ -4,6 +4,29 @@ import Foundation
 import Testing
 
 @Suite(.serialized) struct MailAttachmentStagerTests {
+    @Test func resolvesRelativePathsInsideExactlyOneApprovedFolder() throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("MailGent-relative-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("nested"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("nested/first.txt")
+        try Data("synthetic".utf8).write(to: file)
+        let stager = MailAttachmentStager(allowedRoots: [root.path])
+        let batch = try stager.stage(paths: ["nested/first.txt"])
+        defer { try? batch.cleanup() }
+        #expect(batch.attachments.first?.originalPath == file.path)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: #require(batch.attachments.first).stagedPath)) == Data("synthetic".utf8))
+        for path in ["../first.txt", "nested/../first.txt", "/tmp/first.txt", ".hidden.txt", "nested//first.txt"] {
+            #expect(throws: (any Error).self) { try stager.stage(paths: [path]) }
+        }
+        #expect(throws: MailAttachmentStagingError.outsideAllowedRoots) {
+            try MailAttachmentStager(allowedRoots: [root.path, "/tmp"]).stage(paths: ["nested/first.txt"])
+        }
+        let link = root.appendingPathComponent("link.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        #expect(throws: (any Error).self) { try stager.stage(paths: ["link.txt"]) }
+    }
+
     @Test func managedFolderAllowsOnlyItsOwnLibrarySubtree() throws {
         let home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
             .appendingPathComponent("MailGent-managed-test-\(UUID().uuidString)")

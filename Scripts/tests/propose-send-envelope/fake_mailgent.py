@@ -81,6 +81,7 @@ def self_check() -> int:
             or "~/MailGent/Attachments" not in description
             or "approved folder" not in description
             or "absolute paths" not in description
+            or "relative paths" not in description
             or "per agent" not in description
         ):
             return _fail("fake tool schema missing approved attachment folder guidance", propose)
@@ -177,7 +178,7 @@ def self_check() -> int:
 
         # --- synthetically derive metadata without touching or returning paths ---
         attachments = [
-            "/synthetic/résumé ☃.txt",
+            "résumé ☃.txt",
             {"path": "/synthetic/other.txt", "filename": "名.txt", "mimeType": "text/plain"},
         ]
         attached = _propose(
@@ -232,7 +233,7 @@ def self_check() -> int:
         if _await(url, "test", empty["proposalId"]).get("attachments") != []:
             return _fail("explicit empty attachment array not preserved")
         for invalid in (
-            "not-an-array", ["relative.txt"], [{"filename": "x"}], [42],
+            "not-an-array", [""], [{"filename": "x"}], [42],
             [{"path": "/synthetic/x", "name": "x"}], [{"path": "/synthetic/x", "mimeType": 42}],
         ):
             rejected = _propose(url, "test", to="invalid@example.com", subject="Invalid", body="x", attachments=invalid)
