@@ -126,12 +126,17 @@ struct MailGentSettingsView: View {
             HStack {
                 Text("Allow attachments from")
                 Spacer()
-                Button("Add folder…") { chooseAttachmentFolder() }
+                Button(attachmentFolders.isEmpty ? "Add folder…" : "Change folder…") { chooseAttachmentFolder() }
             }
             if attachmentFolders.isEmpty {
-                Text("No folders allowed")
+                Text("No folder allowed")
                     .foregroundStyle(.secondary)
             } else {
+                if attachmentFolders.count > 1 {
+                    Text("Choose one folder. Attachment access is disabled until then.")
+                        .foregroundStyle(.red)
+                        .font(.callout)
+                }
                 ForEach(attachmentFolders) { folder in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -163,7 +168,7 @@ struct MailGentSettingsView: View {
                     reloadAttachmentAccess()
                 }
             }
-            Text("Choose folders for attachments. For a dedicated folder, consider ~/MailGent/Attachments. Files outside allowed folders are rejected.")
+            Text("Choose one folder for attachments. For a dedicated folder, consider ~/MailGent/Attachments. Files outside this folder are rejected.")
                 .foregroundStyle(.secondary)
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)

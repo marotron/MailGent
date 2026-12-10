@@ -30,6 +30,7 @@ struct PairedAgentCredential: Identifiable, Equatable {
 @Observable
 final class AgentBridge {
     let audit: AuditLog
+    private var pairingStorageAvailable = true
     let pairing: Pairing
     let grants = GrantGate()
     let rules = RuleStore()
@@ -346,14 +347,14 @@ final class AgentBridge {
 
     /// Auto-pair Cursor only when nothing is persisted yet. Never auto-pairs Grok Bot.
     func ensureMachineLocalAgent() {
-        guard pairedAgents.isEmpty else { return }
+        guard pairingStorageAvailable, pairedAgents.isEmpty else { return }
         _ = pairAgent(named: AgentPairingPreset.cursor.displayName)
     }
 
     @discardableResult
     func pairAgent(named name: String) -> PairedAgentCredential? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard pairingStorageAvailable, !trimmed.isEmpty else { return nil }
         if isPaired(named: trimmed) {
             MailGentLog.trace("agent pair refused: duplicate name \(trimmed)")
             return pairedCredential(named: trimmed)
@@ -372,10 +373,17 @@ final class AgentBridge {
                 credential: token,
                 issuedAt: Date()
             )
+            let previousSelection = selectedAgentID
             pairedAgents.append(row)
             selectedAgentID = row.id
+            guard persistPairing() else {
+                pairedAgents.removeLast()
+                selectedAgentID = previousSelection
+                pairing.revoke(agentID: row.id)
+                try? PairingKeychain.remove(row.id)
+                return nil
+            }
             refreshAttachmentAccess()
-            persistPairing()
             persistGrants(reason: .pair)
             refreshGrantRows()
             if Self.isCursorName(row.name) {
@@ -1105,7 +1113,9 @@ final class AgentBridge {
                     if !proposal.attachments.isEmpty {
                         guard let agentID = host.pendingProposals.agentID(for: proposal.id),
                               let paired = self?.pairedAgents.first(where: { $0.id == agentID }),
-                              host.attachmentRoots(for: paired.pairedAgent) != nil else {
+                              host.permitsAttachmentPaths(
+                                  proposal.attachments.map(\.originalPath), for: paired.pairedAgent
+                              ) else {
                             return "Attachment access was revoked. No handoff was attempted."
                         }
                     }
@@ -1197,6 +1207,7 @@ final class AgentBridge {
         guard let index = pairedAgents.firstIndex(where: { $0.id == agentID }) else { return }
         let removed = pairedAgents[index]
         pairing.revoke(agentID: agentID)
+        try? PairingKeychain.remove(agentID)
         grants.revokeAll(agentID: agentID)
         fieldAskDecisionCache.removeAll(forAgentID: agentID)
         pairedAgents.remove(at: index)
@@ -1237,21 +1248,20 @@ final class AgentBridge {
     }
 
     private func restorePersistedPairing() {
-        guard let data = try? Data(contentsOf: Self.pairingFileURL) else { return }
+        guard FileManager.default.fileExists(atPath: Self.pairingFileURL.path) else { return }
         do {
+            let data = try Data(contentsOf: Self.pairingFileURL)
             let (document, migrated) = try PersistedPairingDocument.decodeMigrating(from: data)
             var restored: [PairedAgentCredential] = []
             var renamedLegacyGrok = false
             var backfilledIssuedAt = false
             for saved in document.agents {
-                guard
-                    let trust = AgentTrustClass(rawValue: saved.trustClass),
-                    !saved.credential.isEmpty
-                else { continue }
+                guard let trust = AgentTrustClass(rawValue: saved.trustClass) else { continue }
+                let credential = try PairingKeychain.resolveCredential(
+                    saved.credential, agentID: saved.agentID, lookup: PairingKeychain.read
+                )
                 let name = Self.canonicalAgentDisplayName(saved.name)
                 if name != saved.name { renamedLegacyGrok = true }
-                let agent = PairedAgent(id: saved.agentID, name: name, trustClass: trust)
-                pairing.restore(agent: agent, credential: saved.credential)
                 let issuedAt = saved.issuedAt ?? Self.pairIssuedAt(agentID: saved.agentID, from: audit)
                 if saved.issuedAt == nil, issuedAt != nil { backfilledIssuedAt = true }
                 restored.append(
@@ -1259,9 +1269,15 @@ final class AgentBridge {
                         id: saved.agentID,
                         name: name,
                         trustClass: trust,
-                        credential: saved.credential,
+                        credential: credential,
                         issuedAt: issuedAt
                     )
+                )
+            }
+            for row in restored {
+                pairing.restore(
+                    agent: PairedAgent(id: row.id, name: row.name, trustClass: row.trustClass),
+                    credential: row.credential
                 )
             }
             pairedAgents = restored
@@ -1273,21 +1289,24 @@ final class AgentBridge {
                 selectedAgentID = restored.first?.id
             }
             restorePersistedGrants()
-            if migrated || renamedLegacyGrok || backfilledIssuedAt {
+            if migrated || renamedLegacyGrok || backfilledIssuedAt || document.agents.contains(where: { !$0.credential.isEmpty }) {
                 persistPairing()
             }
             if pairedAgents.contains(where: { Self.isCursorName($0.name) }) {
                 syncCursorMCPConfig()
             }
         } catch {
+            pairingStorageAvailable = false
             MailGentLog.trace("agent pair restore failed: \(error)")
         }
     }
 
-    private func persistPairing() {
+    @discardableResult
+    private func persistPairing() -> Bool {
+        guard pairingStorageAvailable else { return false }
         guard !pairedAgents.isEmpty else {
             clearPersistedPairing()
-            return
+            return true
         }
         let document = PersistedPairingDocument(
             version: 2,
@@ -1296,7 +1315,7 @@ final class AgentBridge {
                     agentID: $0.id,
                     name: $0.name,
                     trustClass: $0.trustClass.rawValue,
-                    credential: $0.credential,
+                    credential: "",
                     issuedAt: $0.issuedAt
                 )
             },
@@ -1309,9 +1328,14 @@ final class AgentBridge {
             )
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
-            try encoder.encode(document).write(to: Self.pairingFileURL, options: .atomic)
+            for row in pairedAgents where try PairingKeychain.read(row.id) != row.credential {
+                try PairingKeychain.store(row.credential, for: row.id)
+            }
+            try OwnerOnlyFile.write(encoder.encode(document), to: Self.pairingFileURL)
+            return true
         } catch {
             MailGentLog.trace("agent pair persist failed: \(error)")
+            return false
         }
     }
 

@@ -93,16 +93,22 @@ public struct MailAttachmentStager: Sendable {
 
     public func stage(files: [MailAttachmentInput]) throws -> StagedMailAttachments {
         guard files.count <= Self.maxFiles else { throw MailAttachmentStagingError.tooManyFiles }
+        guard allowedRoots.count == 1, let root = allowedRoots.first else {
+            throw MailAttachmentStagingError.outsideAllowedRoots
+        }
         var managedComponents = managedFolder.split(separator: "/").map(String.init)
         if managedComponents.first == "var" || managedComponents.first == "tmp" {
             managedComponents.insert("private", at: 0)
         }
-        let parsedRoots = try allowedRoots.map { try Self.validatedComponents($0, managedComponents: managedComponents) }
-        let parsedPaths = try files.map { file -> [String] in
-            let components = try Self.validatedComponents(file.path, managedComponents: managedComponents)
-            guard parsedRoots.contains(where: {
-                components.count > $0.count && Array(components.prefix($0.count)) == $0
-            }) else { throw MailAttachmentStagingError.outsideAllowedRoots }
+        let parsedRoot = try Self.validatedComponents(root, managedComponents: managedComponents)
+        let resolvedPaths = files.map { file in
+            file.path.hasPrefix("/") ? file.path : root + "/" + file.path
+        }
+        let parsedPaths = try files.enumerated().map { index, file -> [String] in
+            let components = try Self.validatedComponents(resolvedPaths[index], managedComponents: managedComponents)
+            guard components.count > parsedRoot.count,
+                  Array(components.prefix(parsedRoot.count)) == parsedRoot
+            else { throw MailAttachmentStagingError.outsideAllowedRoots }
             guard let name = components.last,
                   Self.allowedExtensions.contains((name as NSString).pathExtension.lowercased())
             else { throw MailAttachmentStagingError.unsupportedFile }
@@ -153,7 +159,7 @@ public struct MailAttachmentStager: Sendable {
             total += result.size
             staged.append(StagedMailAttachment(
                 displayName: name,
-                originalPath: files[index].path,
+                originalPath: resolvedPaths[index],
                 stagedPath: "\(directory)/\(child)/\(name)",
                 byteCount: result.size,
                 sha256: result.digest

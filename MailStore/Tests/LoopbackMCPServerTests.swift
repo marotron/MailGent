@@ -682,13 +682,14 @@ struct LoopbackMCPServerTests {
             let tool = try #require(tools.first { $0["name"] as? String == name })
             let description = try #require(tool["description"] as? String)
             #expect(description.contains("~/MailGent/Attachments"))
-            #expect(description.contains("approved in Settings"))
+            #expect(description.contains("single approved folder"))
             #expect(description.contains("permission"))
             let schema = try #require(tool["inputSchema"] as? [String: Any])
             let properties = try #require(schema["properties"] as? [String: Any])
             let attachments = try #require(properties["attachments"] as? [String: Any])
             let guidance = try #require(attachments["description"] as? String)
             #expect(guidance.contains("absolute path"))
+            #expect(guidance.contains("paths relative"))
             #expect(guidance.contains("~/MailGent/Attachments"))
             #expect(guidance.contains("not automatically approved"))
             let items = try #require(attachments["items"] as? [String: Any])
@@ -2056,7 +2057,7 @@ struct LoopbackMCPServerTests {
             headers: ["Authorization": "Bearer \(env.credential)"],
             body: try Self.toolCallJSONObject(name: "propose_send", arguments: [
                 "to": "a@b.c", "subject": "Synthetic", "body": "Hello",
-                "attachments": [["path": file.path, "filename": "żółć.txt"]]
+                "attachments": [["path": "source.txt", "filename": "żółć.txt"]]
             ])
         ))
         let ack = try Self.toolPayload(response.body)
@@ -2079,6 +2080,7 @@ struct LoopbackMCPServerTests {
         let metadata = try #require(result["attachments"] as? [[String: Any]])
         #expect(metadata.first?["filename"] as? String == "żółć.txt")
         let attachment = try #require(captured.value?.attachments.first)
+        #expect(attachment.originalPath == file.path)
         defer {
             let batchDirectory = URL(fileURLWithPath: attachment.stagedPath)
                 .deletingLastPathComponent().deletingLastPathComponent()
@@ -2086,6 +2088,11 @@ struct LoopbackMCPServerTests {
         }
         #expect(try Data(contentsOf: URL(fileURLWithPath: attachment.stagedPath)) == Data("synthetic".utf8))
         #expect(outgoing.deliveries.count == 1)
+        let proposalRows = env.audit.entries().filter { $0.kind == .proposeSend }
+        let initialRows = proposalRows.filter { $0.detail.hasPrefix("preparing_attachments ·") }
+        #expect(initialRows.count == 1)
+        #expect(initialRows.first?.requestSummary.contains("[redacted]") == true)
+        #expect(proposalRows.filter { $0.responseSummary.contains("preparing_attachments") }.count == 1)
         #expect(!response.body.contains(attachment.stagedPath))
     }
 
@@ -2747,7 +2754,7 @@ struct LoopbackMCPServerTests {
             ))
         }
 
-        let arguments: [String: Any] = ["body": "draft", "attachments": [source.path]]
+        let arguments: [String: Any] = ["body": "draft", "attachments": ["sample.txt"]]
         let denied = try await call("create_draft", arguments, credential: env.credential)
         #expect(denied.body.contains("isError"))
         let agent = try env.pairing.authenticate(credential: env.credential)
@@ -2804,7 +2811,7 @@ struct LoopbackMCPServerTests {
         let draftID = try Self.extractJSONString(created.body, key: "draftID")
         let renamed = try await call("update_draft", [
             "draftID": draftID, "body": "bad",
-            "attachments": [["path": source.path, "filename": "other.txt"]]
+            "attachments": [["path": "sample.txt", "filename": "other.txt"]]
         ], credential: env.credential)
         #expect(!renamed.body.contains("isError"))
         let renamedMetadata = try #require(try Self.toolPayload(renamed.body)["attachments"] as? [[String: Any]])

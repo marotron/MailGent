@@ -6,6 +6,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/). While a line is a **rel
 
 Release section headings use semver only (`## [0.4.0]`). **alpha** stays in README / About / GitHub titles. **`-rc.N`** is display/MCP only — never in `MARKETING_VERSION` or ship tags.
 
+## [Unreleased]
+
+### Added
+
+- Access Log: the filter bar has **Select for Agent**; selecting replaces it with a count, **Copy for Agent**, **Clear**, and **Cancel**. Call rows gain checkboxes, and the detail pane shows a copy preview with recorded requests and responses. **Clear** removes the selection; **Cancel** returns to the normal list and removes the selection controls.
+
+### Fixed
+
+- Restoring Keychain-backed agent pairings preserves existing agent identities and their permissions; unavailable credentials no longer trigger replacement pairings.
+- Attachment preparation no longer causes a proposal Access Log entry to be duplicated or overwrite a separate preparation event.
+
+### Breaking
+
+- Settings → General → **Allow attachments from** now permits one folder: **Add folder…** becomes **Change folder…** after selection, and selecting a new folder replaces the previous approval. If multiple folders were already approved, their rows and **Remove** buttons remain visible with **Choose one folder. Attachment access is disabled until then.** Choose a folder or remove the extras to resume. Files are not moved or deleted.
+- Attachment paths for `propose_send`, `create_draft`, and `update_draft` may be relative to the selected folder; absolute paths must remain inside it. Per-agent permission and file safety checks still apply.
+
 ## [0.27.0] - 2026-12-09
 
 ### Added

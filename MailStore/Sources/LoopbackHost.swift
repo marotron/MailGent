@@ -114,8 +114,18 @@ public final class LoopbackHost: @unchecked Sendable {
         defer { lock.unlock() }
         guard agent.trustClass == .machineLocal,
               attachmentAgentIDs.contains(agent.id),
-              !attachmentAllowedRoots.isEmpty else { return nil }
+              attachmentAllowedRoots.count == 1 else { return nil }
         return attachmentAllowedRoots
+    }
+
+    /// A staged proposal must still belong to the currently approved folder at handoff.
+    public func permitsAttachmentPaths(_ paths: [String], for agent: PairedAgent) -> Bool {
+        guard let root = attachmentRoots(for: agent)?.first else { return false }
+        let rootPath = URL(fileURLWithPath: root).standardizedFileURL.resolvingSymlinksInPath().path
+        return paths.allSatisfy { path in
+            let resolved = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+            return resolved.hasPrefix(rootPath + "/")
+        }
     }
 
     public func readProposeSendContextExperimental() -> Bool {
