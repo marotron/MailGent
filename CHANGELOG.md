@@ -2,7 +2,7 @@
 
 All notable changes to MailGent are documented here.
 
-Format: [Keep a Changelog](https://keepachangelog.com/). While a line is a **release candidate**, keep bullets under `## [Unreleased]`. On ship, promote that block to a dated `## [X.Y.Z]` (same commit as clearing `releaseCandidate`, README, PRIVACY). See `.cursor/rules/versioning.mdc`.
+Format: [Keep a Changelog](https://keepachangelog.com/). While a line is a **release candidate**, keep bullets under `## [0.28.0] - 2026-12-10`. On ship, promote that block to a dated `## [X.Y.Z]` (same commit as clearing `releaseCandidate`, README, PRIVACY). See `.cursor/rules/versioning.mdc`.
 
 Release section headings use semver only (`## [0.4.0]`). **alpha** stays in README / About / GitHub titles. **`-rc.N`** is display/MCP only — never in `MARKETING_VERSION` or ship tags.
 
