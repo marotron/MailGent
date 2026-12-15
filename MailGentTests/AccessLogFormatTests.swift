@@ -35,6 +35,14 @@ struct AccessLogFormatTests {
         #expect(all.rows.allSatisfy { $0.group == nil })
     }
 
+    @Test func rowWashOpacityDistinguishesFocusGroupAndPlainRows() {
+        // Focused row always strongest; other members of its group lighter; plain rows clear.
+        #expect(AccessLogRowWash.opacity(isFocused: true, isRelatedGroupMember: true) == 0.18)
+        #expect(AccessLogRowWash.opacity(isFocused: true, isRelatedGroupMember: false) == 0.18)
+        #expect(AccessLogRowWash.opacity(isFocused: false, isRelatedGroupMember: true) == 0.08)
+        #expect(AccessLogRowWash.opacity(isFocused: false, isRelatedGroupMember: false) == 0)
+    }
+
     @Test func distinctAsksForSameMessageStaySeparate() {
         let request = #"{"accountID":"A","placement":"INBOX","id":"42"}"#
         let calls = [
@@ -389,6 +397,105 @@ struct AccessLogFormatTests {
             responseSummary: #"{"outcome":"send"}"#
         )
         #expect(AccessLogFormat.shortProposalId(for: entry) == "8E33A48D")
+    }
+
+    @Test func displayDetailStripsAskIdSuffixLeavingStatusWord() {
+        let askID = "A24E7C11-1111-4222-8333-444444444444"
+        #expect(AccessLogFormat.displayDetail("awaiting_user · \(askID)", askId: askID) == "awaiting_user")
+        #expect(AccessLogFormat.displayDetail("allow · \(askID)", askId: askID) == "allow")
+        #expect(AccessLogFormat.displayDetail("expired · \(askID)", askId: askID) == "expired")
+        // Case-insensitive, matching the old proposal-only strip.
+        #expect(AccessLogFormat.displayDetail("block · \(askID)", askId: askID.lowercased()) == "block")
+        // Bare askId (unknown-ask failure rows) becomes empty, not a UUID column.
+        #expect(AccessLogFormat.displayDetail(askID, askId: askID) == "")
+    }
+
+    @Test func displayDetailStripsProposalIdLikeAskId() {
+        let proposalID = "8E33A48D-2222-4333-8444-555555555555"
+        #expect(
+            AccessLogFormat.displayDetail("awaiting_user · \(proposalID)", proposalId: proposalID)
+                == "awaiting_user")
+        #expect(AccessLogFormat.displayDetail(proposalID, proposalId: proposalID) == "")
+        // Subject details on propose rows keep their text: the suffix is
+        // the subject/recipients, not the proposal ID.
+        #expect(
+            AccessLogFormat.displayDetail(
+                "awaiting_user · Hello → a@example.com", proposalId: proposalID)
+                == "awaiting_user · Hello → a@example.com")
+    }
+
+    @Test func displayDetailStripsLeadingAccountIdFromPath() {
+        let accountID = "B24E7C11-1111-4222-8333-444444444444"
+        #expect(
+            AccessLogFormat.displayDetail("\(accountID)/INBOX/42", accountID: accountID)
+                == "INBOX/42")
+        #expect(
+            AccessLogFormat.displayDetail("\(accountID)/INBOX/42/statement.pdf", accountID: accountID)
+                == "INBOX/42/statement.pdf")
+        #expect(
+            AccessLogFormat.displayDetail("\(accountID)/INBOX/42", accountID: accountID.lowercased())
+                == "INBOX/42")
+    }
+
+    @Test func displayDetailLeavesNonIDTextUnchanged() {
+        let askID = "A24E7C11-1111-4222-8333-444444444444"
+        let accountID = "B24E7C11-1111-4222-8333-444444444444"
+        // Search query text, even with a separator, is not an entry ID.
+        #expect(
+            AccessLogFormat.displayDetail(
+                "invoice · flights", askId: askID, proposalId: askID, accountID: accountID)
+                == "invoice · flights")
+        // A suffix that is some other UUID than this entry's ask ID stays.
+        #expect(
+            AccessLogFormat.displayDetail("awaiting_user · \(accountID)", askId: askID)
+                == "awaiting_user · \(accountID)")
+        // Draft-style `<draftID>/<label>` details stay (separate pass).
+        #expect(
+            AccessLogFormat.displayDetail("\(askID)/Receipts", accountID: accountID)
+                == "\(askID)/Receipts")
+        #expect(AccessLogFormat.displayDetail("") == "")
+        #expect(AccessLogFormat.displayDetail("status") == "status")
+    }
+
+    @Test func displayDetailForEntryUsesStoredSummaryIds() {
+        let askID = "A24E7C11-1111-4222-8333-444444444444"
+        let accountID = "B24E7C11-1111-4222-8333-444444444444"
+        let awaiting = AuditEntry(
+            kind: .awaitAsk,
+            agentID: "a",
+            agentName: "Grok Bot",
+            detail: "awaiting_user · \(askID)",
+            requestSummary: #"{"askId":"A24E7C11-1111-4222-8333-444444444444","timeout":25}"#,
+            responseSummary: #"{"status":"awaiting_user","askId":"A24E7C11-1111-4222-8333-444444444444"}"#
+        )
+        #expect(AccessLogFormat.displayDetail(for: awaiting) == "awaiting_user")
+
+        let unknownAsk = AuditEntry(
+            kind: .awaitAsk,
+            agentID: "a",
+            agentName: "Grok Bot",
+            detail: askID,
+            requestSummary: #"{"askId":"A24E7C11-1111-4222-8333-444444444444"}"#
+        )
+        #expect(AccessLogFormat.displayDetail(for: unknownAsk) == "")
+
+        let get = AuditEntry(
+            kind: .get,
+            agentID: "a",
+            agentName: "Grok Bot",
+            detail: "\(accountID)/INBOX/42",
+            requestSummary: #"{"accountID":"B24E7C11-1111-4222-8333-444444444444","placement":"INBOX","id":"42"}"#
+        )
+        #expect(AccessLogFormat.displayDetail(for: get) == "INBOX/42")
+
+        let attachment = AuditEntry(
+            kind: .getAttachment,
+            agentID: "a",
+            agentName: "Grok Bot",
+            detail: "\(accountID)/INBOX/42/statement.pdf",
+            responseSummary: #"{"accountID":"B24E7C11-1111-4222-8333-444444444444","filename":"statement.pdf"}"#
+        )
+        #expect(AccessLogFormat.displayDetail(for: attachment) == "INBOX/42/statement.pdf")
     }
 
     @Test func displaySecretsParsesAllowlistItems() {

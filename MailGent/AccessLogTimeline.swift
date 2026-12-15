@@ -13,6 +13,18 @@ enum AccessLogDirection: String, CaseIterable {
     case up = "Up"
 }
 
+/// Pale row fills for the Access Log list (prototype tint wash, no system blue).
+/// Focused row is stronger; other visible members of the focused group are lighter.
+enum AccessLogRowWash {
+    static let focusedOpacity = 0.18
+    static let relatedOpacity = 0.08
+
+    static func opacity(isFocused: Bool, isRelatedGroupMember: Bool) -> Double {
+        if isFocused { return focusedOpacity }
+        return isRelatedGroupMember ? relatedOpacity : 0
+    }
+}
+
 struct AccessLogGroup: Identifiable {
     enum Key: Hashable {
         case call(String)
@@ -362,7 +374,7 @@ struct AccessLogLane: View {
     let selecting: Bool
     let selectionCount: Int
     let focused: Bool
-    let selected: Bool
+    let halo: Color
     let showsBranchLane: Bool
     let dimmed: Bool
     let railDimmed: Bool
@@ -371,6 +383,10 @@ struct AccessLogLane: View {
 
     private let mainX: CGFloat = 12
     private let branchX: CGFloat = 36
+    /// Column shared by call-order numbers and (rotated) gap durations.
+    /// A gap row is never an expanded member, so it never carries an order
+    /// number and the two labels never collide in this column.
+    private let orderX: CGFloat = 54
 
     private var tint: Color {
         if selectionCount > 0 || (focused && row.group != nil) { return .accentColor }
@@ -428,19 +444,24 @@ struct AccessLogLane: View {
             if showOrder, let order = row.order {
                 Text("\(order)").font(.system(size: 8).monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .position(x: 54, y: 15)
+                    .position(x: orderX, y: 15)
                     .accessibilityLabel("Call \(order)")
             }
             if showOrder, let gap = row.gapDuration,
                let duration = AccessLogFormat.compactDuration(seconds: gap) {
+                // Rotated 90° so the duration runs along the lane line in
+                // the order column instead of needing its own wide column.
                 Text(duration)
                     .font(.system(size: 8).monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .position(x: 67, y: 15)
+                    .rotationEffect(.degrees(90))
+                    .position(x: orderX, y: 15)
                     .accessibilityLabel("\(duration) between calls")
             }
         }
-        .frame(width: showsBranchLane ? (showOrder ? 84 : 47) : 30, height: 30)
+        // 62pt fits the order column (54) plus the rotated text thickness;
+        // the horizontal gap column used to push the lane out to 84pt.
+        .frame(width: showsBranchLane ? (showOrder ? 62 : 47) : 30, height: 30)
     }
 
     private func nodeButton(icon: String, ring: Bool, label: String) -> some View {
@@ -477,12 +498,7 @@ struct AccessLogLane: View {
                     .foregroundStyle(.white)
                     .background(tint, in: Capsule())
                     .padding(1)
-                    .background(
-                        Color(nsColor: selected
-                            ? (NSApp.isActive ? .selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor)
-                            : .textBackgroundColor),
-                        in: Capsule()
-                    )
+                    .background(halo, in: Capsule())
                     .offset(x: 5, y: 0)
                     .allowsHitTesting(false)
             }
@@ -496,14 +512,16 @@ struct AccessLogTiming: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            Text(label).lineLimit(1).truncationMode(.head).help(label)
+            // Full timestamp/range always prints (e.g.
+            // "15 Dec, 08:48:03 – 09:03:33"); the row's request/response
+            // text truncates before the date does.
+            Text(label).lineLimit(1).help(label)
             Text(AccessLogFormat.compactDuration(seconds: duration) ?? "—")
                 .frame(width: 29, alignment: .trailing)
                 .help(duration.map { "\($0.formatted()) seconds" } ?? "Duration unavailable")
         }
         .font(.caption2.monospacedDigit())
         .foregroundStyle(.secondary)
-        .frame(maxWidth: 172, alignment: .trailing)
         .fixedSize(horizontal: true, vertical: false)
     }
 }
@@ -526,13 +544,8 @@ struct AccessLogOutcomePill: View {
 struct AccessLogGroupRow: View {
     let group: AccessLogGroup
     let accounts: [DetectedAccount]
-    let selected: Bool
-
-    private var chipOutline: Color {
-        Color(nsColor: selected
-            ? (NSApp.isActive ? .selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor)
-            : .textBackgroundColor)
-    }
+    let focused: Bool
+    let halo: Color
 
     var body: some View {
         HStack(spacing: 5) {
@@ -552,6 +565,7 @@ struct AccessLogGroupRow: View {
             AccessLogTiming(label: AccessLogTime.range(group.start, group.end), duration: group.duration)
                 .layoutPriority(2)
         }
+        .fontWeight(focused ? .semibold : .regular)
     }
 
     private var sequence: some View {
@@ -583,7 +597,7 @@ struct AccessLogGroupRow: View {
                             .foregroundStyle(.white)
                             .background(outcomes.count == 1 && outcomes[0] != .unknown ? outcomes[0].color : .gray, in: Capsule())
                             .padding(1)
-                            .background(chipOutline, in: Capsule())
+                            .background(halo, in: Capsule())
                         ForEach(outcomes.count > 1 ? outcomes.filter { $0 != .unknown } : [], id: \.self) { outcome in
                             Image(systemName: outcome.icon)
                                 .font(.system(size: 6, weight: .bold))
@@ -591,7 +605,7 @@ struct AccessLogGroupRow: View {
                                 .foregroundStyle(.white)
                                 .background(outcome.color, in: Circle())
                                 .padding(1)
-                                .background(chipOutline, in: Circle())
+                                .background(halo, in: Circle())
                         }
                     }
                     .offset(x: 4, y: -6)
