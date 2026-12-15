@@ -20,6 +20,7 @@
 		13771BED0D84BBCA0EA39A67 /* MailStore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 901A863964E54353B610B7C0 /* MailStore.framework */; };
 		141F3AD2E07CAFEBDFD4FDF9 /* WorkspaceAppleMailOpener.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5C5F8B1E11BCC65F86DEEF8 /* WorkspaceAppleMailOpener.swift */; };
 		14D015808DE9EF4BEFA3116F /* PersistedPairingDocumentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFB9B70A68078F3B0AA3AC90 /* PersistedPairingDocumentTests.swift */; };
+		14E0A585C7377CCB472C1142 /* PairingKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82989049CEFAC514D67AB98E /* PairingKeychain.swift */; };
 		150D02AFA30D7A39C9D9F983 /* SecretConstantHighlightTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9A3F5054556653025F38358 /* SecretConstantHighlightTests.swift */; };
 		1573478E39DB506C19875AE8 /* MailLibraryAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 815D87541071517935ECCA01 /* MailLibraryAccess.swift */; };
 		16039F6CC83DA36012B97DCB /* CompanionFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BD769090806F0A641969B4D /* CompanionFixture.swift */; };
@@ -114,12 +115,14 @@
 		C270E42F7B19E14171659534 /* MailGentVersion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76D4C99C3E06873F76386D15 /* MailGentVersion.swift */; };
 		C45DF6C1475D8A74DE4D9A31 /* OptionalEnvelopeVisibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = B01EAE67A01E63C81591AAF1 /* OptionalEnvelopeVisibility.swift */; };
 		C57B4E0E01CD7A9ACFBB5A3A /* ListAccountsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1297EEFF3D2D839F40D9B9FE /* ListAccountsTests.swift */; };
+		C7392AB04653DA9D7038BD65 /* OwnerOnlyFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A14342ABD60A256D547ADB8 /* OwnerOnlyFile.swift */; };
 		C7D9C4DCF1C56C6128FE89C5 /* AppleScriptMailOutgoingSender.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B2A2CC49181A3F242BA3F2C /* AppleScriptMailOutgoingSender.swift */; };
 		C8991A66AF3D0F9DA20755E7 /* AppleMailFetchHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB6904B56FAE32A4B7A042C4 /* AppleMailFetchHelper.swift */; };
 		C9A6961CFF589066E3C6AAB5 /* MailGentLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = C75F2A82AE11253A13A02AA7 /* MailGentLog.swift */; };
 		CB6234E269021A7544E728EB /* AskRuleRematch.swift in Sources */ = {isa = PBXBuildFile; fileRef = D88D78AA7F82C1830402B64A /* AskRuleRematch.swift */; };
 		CD197902FB8403EB2041745F /* SendProposalContextThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46B32B4531CC3E517A7CFC3B /* SendProposalContextThread.swift */; };
 		CF2433EAD5CE9B8448ACB97A /* SecretConstantPlaceholdersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 720538CEDD381A2DFF3F82FE /* SecretConstantPlaceholdersTests.swift */; };
+		D040FE9DF9EE0903E46D8ADB /* AccessLogTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA4A20488EF9CFA5DC23E5ED /* AccessLogTimeline.swift */; };
 		D18A6F9F67CC4F3430E74D23 /* CompanionBits.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55FA154D45D5CE917C4FFF9B /* CompanionBits.swift */; };
 		D29AD02C96DD33FF1721BF00 /* AuditJSON.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8394F3D98D329AFA7D9F2170 /* AuditJSON.swift */; };
 		D3ECED13D7FA787C5AD63E76 /* SendProposalEditModelOutcomeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5544C7CE0315ADC96EF5E242 /* SendProposalEditModelOutcomeTests.swift */; };
@@ -150,6 +153,7 @@
 		F6139A27BC077F85DA7A127D /* LoopbackMCPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AF627201D28B0D28492127F /* LoopbackMCPServer.swift */; };
 		F6D6220F9DBF28497533287D /* AccountIdentityPrototype.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C67DBE07135F0EF7C2CD87B /* AccountIdentityPrototype.swift */; };
 		F706F5EA8CB7D22C8F97FDF5 /* MailGentVersionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8D4A2C9491043E696CE88C0 /* MailGentVersionTests.swift */; };
+		F7328DC4C08C34579313C980 /* AskDecisionDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF39240E392ED09C261D746D /* AskDecisionDiagnostics.swift */; };
 		F8EE1F289CBE1BAA4880AC45 /* LeakGuardPrivacyPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0ADEFDF7A1EBC6C040BA4CD7 /* LeakGuardPrivacyPane.swift */; };
 		F9954F261B0F8F73E08EC146 /* SecretConstantPlaceholders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F5B1DA476F096C17A0276B4 /* SecretConstantPlaceholders.swift */; };
 		FA7235AA34AF51978124BDCB /* MailStore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 901A863964E54353B610B7C0 /* MailStore.framework */; };
@@ -255,6 +259,7 @@
 		466928AF4F28F66ECF13B5BB /* CompanionFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionFixtureTests.swift; sourceTree = "<group>"; };
 		46B32B4531CC3E517A7CFC3B /* SendProposalContextThread.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendProposalContextThread.swift; sourceTree = "<group>"; };
 		484B9EDA0FCEC54EF4654590 /* PendingAskStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingAskStateTests.swift; sourceTree = "<group>"; };
+		4A14342ABD60A256D547ADB8 /* OwnerOnlyFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OwnerOnlyFile.swift; sourceTree = "<group>"; };
 		4AC12DE84FE059C771B0C5CB /* AgentReadAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentReadAPI.swift; sourceTree = "<group>"; };
 		4D4FE71A2E9E5ADD630382FC /* MailGent.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MailGent.entitlements; sourceTree = "<group>"; };
 		4E926E6F6C4F992FC732F05A /* AgentReadAPITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentReadAPITests.swift; sourceTree = "<group>"; };
@@ -296,6 +301,7 @@
 		78F35858A5743F1DF91DF7CB /* CompanionStatusCopyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionStatusCopyTests.swift; sourceTree = "<group>"; };
 		7E3850B891AD2B1CAF5D10A7 /* PersonalVaultBookmark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonalVaultBookmark.swift; sourceTree = "<group>"; };
 		815D87541071517935ECCA01 /* MailLibraryAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailLibraryAccess.swift; sourceTree = "<group>"; };
+		82989049CEFAC514D67AB98E /* PairingKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingKeychain.swift; sourceTree = "<group>"; };
 		8394F3D98D329AFA7D9F2170 /* AuditJSON.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuditJSON.swift; sourceTree = "<group>"; };
 		84F8F365621A87382C33ED8E /* ProposeSendSecretUsedStrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProposeSendSecretUsedStrip.swift; sourceTree = "<group>"; };
 		897AF78B0E8255C4EF7B8607 /* AskRuleRematchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskRuleRematchTests.swift; sourceTree = "<group>"; };
@@ -314,6 +320,7 @@
 		A7C39E92E0A3129016F18A14 /* PendingAskRegistryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingAskRegistryTests.swift; sourceTree = "<group>"; };
 		A7DDF0FCE7FBAF23584F2ADC /* LoopbackHTTPListener.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoopbackHTTPListener.swift; sourceTree = "<group>"; };
 		A9E5459C35AEB574F0DE8BB3 /* GrantPersistPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrantPersistPolicy.swift; sourceTree = "<group>"; };
+		AF39240E392ED09C261D746D /* AskDecisionDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskDecisionDiagnostics.swift; sourceTree = "<group>"; };
 		AFB9B70A68078F3B0AA3AC90 /* PersistedPairingDocumentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersistedPairingDocumentTests.swift; sourceTree = "<group>"; };
 		B014DB2C34437042D2990197 /* ConditionalAccessPrompt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConditionalAccessPrompt.swift; sourceTree = "<group>"; };
 		B01EAE67A01E63C81591AAF1 /* OptionalEnvelopeVisibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OptionalEnvelopeVisibility.swift; sourceTree = "<group>"; };
@@ -347,6 +354,7 @@
 		D6C7CA5DA19D403E785D39DB /* ConditionalAccessAskRuleDraftTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConditionalAccessAskRuleDraftTests.swift; sourceTree = "<group>"; };
 		D88D78AA7F82C1830402B64A /* AskRuleRematch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskRuleRematch.swift; sourceTree = "<group>"; };
 		D8D4A2C9491043E696CE88C0 /* MailGentVersionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailGentVersionTests.swift; sourceTree = "<group>"; };
+		DA4A20488EF9CFA5DC23E5ED /* AccessLogTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessLogTimeline.swift; sourceTree = "<group>"; };
 		DC735B77CC1CF2089A7F7A3B /* LoopbackHTTPListenerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoopbackHTTPListenerTests.swift; sourceTree = "<group>"; };
 		DD4A49FE90F1947AC3834431 /* SecretConstantHighlight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecretConstantHighlight.swift; sourceTree = "<group>"; };
 		DEF67F1627B17F2FACD912AE /* SendProposalContext.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendProposalContext.swift; sourceTree = "<group>"; };
@@ -400,6 +408,7 @@
 			isa = PBXGroup;
 			children = (
 				4AC12DE84FE059C771B0C5CB /* AgentReadAPI.swift */,
+				AF39240E392ED09C261D746D /* AskDecisionDiagnostics.swift */,
 				2A85065F377E799CC50BB092 /* AskRememberCaption.swift */,
 				D88D78AA7F82C1830402B64A /* AskRuleRematch.swift */,
 				8394F3D98D329AFA7D9F2170 /* AuditJSON.swift */,
@@ -425,6 +434,7 @@
 				0494EF0811DFF9341CED4AE3 /* MailStore.swift */,
 				E3A01689817EA5C0FDEB857C /* OutboundLeakGuard.swift */,
 				A6649F118D658AEDF5024358 /* OutboundLeakGuardPolicy.swift */,
+				4A14342ABD60A256D547ADB8 /* OwnerOnlyFile.swift */,
 				20B0BC892630583E6155EB36 /* Pairing.swift */,
 				EFBC373DA2FE710FF916C6E1 /* PendingAskRegistry.swift */,
 				666A01734676AF207FECCA5A /* PendingProposalRegistry.swift */,
@@ -494,6 +504,7 @@
 		84AD2FC5AAC7FB479E4FAEC0 /* MailGent */ = {
 			isa = PBXGroup;
 			children = (
+				DA4A20488EF9CFA5DC23E5ED /* AccessLogTimeline.swift */,
 				3458D17127D37E2B2B2A08D4 /* AccessLogView.swift */,
 				C9C4C0E6BD1754AB12EAD282 /* AgentBridge.swift */,
 				EB6904B56FAE32A4B7A042C4 /* AppleMailFetchHelper.swift */,
@@ -521,6 +532,7 @@
 				648AC073DE4FD69431D88DED /* MenuBarStatus.swift */,
 				969B803FFC0348F2B1D524E3 /* OpenInMailGlyph.swift */,
 				B01EAE67A01E63C81591AAF1 /* OptionalEnvelopeVisibility.swift */,
+				82989049CEFAC514D67AB98E /* PairingKeychain.swift */,
 				D630ADC66DDB31FC9C4BE691 /* PassDeskPane.swift */,
 				7E3850B891AD2B1CAF5D10A7 /* PersonalVaultBookmark.swift */,
 				0165B59594E5EC109E02F80E /* PhaseBanner.swift */,
@@ -798,6 +810,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				D040FE9DF9EE0903E46D8ADB /* AccessLogTimeline.swift in Sources */,
 				25CE3CA30C18FBF884AB9705 /* AccessLogView.swift in Sources */,
 				55575CABF1EC133BB7ED206E /* AgentBridge.swift in Sources */,
 				C8991A66AF3D0F9DA20755E7 /* AppleMailFetchHelper.swift in Sources */,
@@ -823,6 +836,7 @@
 				D86CC75F0A31E72D4B46A3E3 /* MenuBarStatus.swift in Sources */,
 				0C7301968CC929B458828409 /* OpenInMailGlyph.swift in Sources */,
 				C45DF6C1475D8A74DE4D9A31 /* OptionalEnvelopeVisibility.swift in Sources */,
+				14E0A585C7377CCB472C1142 /* PairingKeychain.swift in Sources */,
 				8C9F498B2E7159C45FEA825C /* PassDeskPane.swift in Sources */,
 				9B7F2171D55140D736C87F99 /* PersonalVaultBookmark.swift in Sources */,
 				BB374D4C352853989B4DED4D /* PhaseBanner.swift in Sources */,
@@ -869,6 +883,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				F286C9F1EEF1CCBE2F12CBD9 /* AgentReadAPI.swift in Sources */,
+				F7328DC4C08C34579313C980 /* AskDecisionDiagnostics.swift in Sources */,
 				BADDAB295AD650E9C0D67B95 /* AskRememberCaption.swift in Sources */,
 				CB6234E269021A7544E728EB /* AskRuleRematch.swift in Sources */,
 				D29AD02C96DD33FF1721BF00 /* AuditJSON.swift in Sources */,
@@ -894,6 +909,7 @@
 				2F5324489BAA27248291B03D /* MailboxIndex.swift in Sources */,
 				817F74D365353B51C135F4BC /* OutboundLeakGuard.swift in Sources */,
 				E61C22F14969329F9CFF7DA4 /* OutboundLeakGuardPolicy.swift in Sources */,
+				C7392AB04653DA9D7038BD65 /* OwnerOnlyFile.swift in Sources */,
 				1DE5DA69EEA5A59D2D3A6272 /* Pairing.swift in Sources */,
 				A53D5C34EFFF7496E8E705FD /* PendingAskRegistry.swift in Sources */,
 				959C018F5839E5186F409CB5 /* PendingProposalRegistry.swift in Sources */,
@@ -1134,7 +1150,7 @@
 				CODE_SIGN_ENTITLEMENTS = MailGent/MailGent.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 103;
+				CURRENT_PROJECT_VERSION = 141;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -1143,7 +1159,7 @@
 				INFOPLIST_KEY_CFBundleIconName = AppIcon;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_LSUIElement = YES;
-				INFOPLIST_KEY_MailGentReleaseCandidate = 0;
+				INFOPLIST_KEY_MailGentReleaseCandidate = 22;
 				INFOPLIST_KEY_NSAppleEventsUsageDescription = "MailGent asks Apple Mail to fetch new messages when you Update, and sends or opens proposed messages when you confirm.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026";
 				INFOPLIST_KEY_NSPrincipalClass = MailGentApplication;
@@ -1151,7 +1167,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.25.3;
+				MARKETING_VERSION = 0.25.4;
 				PRODUCT_BUNDLE_IDENTIFIER = app.mailgent.MailGent;
 				SDKROOT = macosx;
 			};
@@ -1180,7 +1196,7 @@
 				CODE_SIGN_ENTITLEMENTS = MailGent/MailGent.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 103;
+				CURRENT_PROJECT_VERSION = 141;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -1189,7 +1205,7 @@
 				INFOPLIST_KEY_CFBundleIconName = AppIcon;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_LSUIElement = YES;
-				INFOPLIST_KEY_MailGentReleaseCandidate = 0;
+				INFOPLIST_KEY_MailGentReleaseCandidate = 22;
 				INFOPLIST_KEY_NSAppleEventsUsageDescription = "MailGent asks Apple Mail to fetch new messages when you Update, and sends or opens proposed messages when you confirm.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026";
 				INFOPLIST_KEY_NSPrincipalClass = MailGentApplication;
@@ -1197,7 +1213,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.25.3;
+				MARKETING_VERSION = 0.25.4;
 				PRODUCT_BUNDLE_IDENTIFIER = app.mailgent.MailGent;
 				SDKROOT = macosx;
 			};

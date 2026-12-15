@@ -8,6 +8,23 @@ Release section headings use semver only (`## [0.4.0]`). **alpha** stays in READ
 
 ## [Unreleased]
 
+### Added
+
+- Access Log adds **All**, **Zen**, and **Monk** views. Expand linked calls and repeated searches or lists in a second lane. Zen and Monk keep the same order, and Monk dims unrelated rows.
+- **Select for Agent** lets you copy individual calls or a whole group. Preview either a diagnostic summary or the recorded requests and responses before copying.
+
+- MCP tester History lets you select calls and copy their requests and responses for an agent to investigate.
+
+- Local Ask diagnostics record field-level Allows, Blocks, and remembered decisions using pseudonymous identifiers and a bounded history.
+
+### Fixed
+
+- DMG install guide: Finder window always reserves path-bar height and the background has more bottom padding, so the Keychain **Always Allow** line is no longer cropped at the foot of the window.
+
+- Attachment access uses the same Remember setting and expiry as other Ask fields. Access Log identifies remembered attachment decisions.
+- Concurrent MCP responses stay attached to their own Access Log rows, and audit snapshots are saved in order.
+- MailGent migrates pairing credentials to Keychain and rejects browser-origin MCP requests. App diagnostics keep dynamic values private.
+
 ## [0.25.3] - 2026-12-02
 
 ### Added
