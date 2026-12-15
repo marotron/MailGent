@@ -181,41 +181,6 @@ public struct ConditionalAskPending: Error, Equatable, Sendable {
     }
 }
 
-/// Process-lifetime Ask decisions for Attachment content (agent + message).
-/// Shared across `AgentReadAPI` value copies so gateway rebuilds keep Allow after `get`.
-public final class AttachmentContentAskCache: @unchecked Sendable {
-    public struct Key: Hashable, Sendable {
-        public let agentID: String
-        public let accountID: String
-        public let placement: String
-        public let messageID: String
-
-        public init(agentID: String, accountID: String, placement: String, messageID: String) {
-            self.agentID = agentID
-            self.accountID = accountID
-            self.placement = placement
-            self.messageID = messageID
-        }
-    }
-
-    private let lock = NSLock()
-    private var decisions: [Key: ConditionalAccessDecision] = [:]
-
-    public init() {}
-
-    public func decision(for key: Key) -> ConditionalAccessDecision? {
-        lock.lock()
-        defer { lock.unlock() }
-        return decisions[key]
-    }
-
-    public func store(_ decision: ConditionalAccessDecision, for key: Key) {
-        lock.lock()
-        decisions[key] = decision
-        lock.unlock()
-    }
-}
-
 /// Result of `get_attachment`: local temp path when content is granted and available.
 public struct AttachmentAccessResult: Equatable, Sendable {
     public enum Access: String, Equatable, Sendable {
@@ -286,7 +251,7 @@ public struct AgentReadAPI {
     public let leakGuard: OutboundLeakGuard
     public let rules: RuleStore
     public let audit: AuditLog?
-    public let attachmentContentAskCache: AttachmentContentAskCache
+    public let askDiagnostics: AskDecisionDiagnostics?
     public let fieldAskDecisionCache: FieldAskDecisionCache
     /// Optional Accounts*.sqlite overrides for identity resolution (tests).
     public let accountsDatabases: [URL]?
@@ -306,7 +271,7 @@ public struct AgentReadAPI {
         leakGuard: OutboundLeakGuard = OutboundLeakGuard(),
         rules: RuleStore = RuleStore(),
         audit: AuditLog? = nil,
-        attachmentContentAskCache: AttachmentContentAskCache = AttachmentContentAskCache(),
+        askDiagnostics: AskDecisionDiagnostics? = nil,
         fieldAskDecisionCache: FieldAskDecisionCache = FieldAskDecisionCache(),
         accountsDatabases: [URL]? = nil,
         allowConditionalAccessPrompts: Bool = false,
@@ -321,7 +286,7 @@ public struct AgentReadAPI {
         self.leakGuard = leakGuard
         self.rules = rules
         self.audit = audit
-        self.attachmentContentAskCache = attachmentContentAskCache
+        self.askDiagnostics = askDiagnostics
         self.fieldAskDecisionCache = fieldAskDecisionCache
         self.accountsDatabases = accountsDatabases
         self.allowConditionalAccessPrompts = allowConditionalAccessPrompts
@@ -448,6 +413,16 @@ public struct AgentReadAPI {
             }
         }
 
+        func recordDecision(_ source: String, fields: [String], askID: String? = nil) {
+            askDiagnostics?.record(
+                source: source, agentID: agentID, accountID: message.accountID,
+                placement: message.placement, messageID: message.id,
+                fields: fields, askID: askID, attachmentRequest: filename != nil
+            )
+        }
+        recordDecision("remembered_allow", fields: Array(cachedAllow))
+        recordDecision("remembered_block", fields: Array(cachedBlock))
+
         if needPrompt.isEmpty {
             return .resolved(
                 ConditionalFieldResolution(
@@ -475,6 +450,7 @@ public struct AgentReadAPI {
 
         // Allow-lease only — block / expired / dismissed never suppress a fresh Ask here.
         if case .allow = pendingAsks.lookupTerminal(agentID: agentID, request: request) {
+            recordDecision("approval_retry", fields: needPrompt)
             let allowLabels = cachedAllow.union(needPrompt)
             return .resolved(
                 ConditionalFieldResolution(
@@ -515,10 +491,12 @@ public struct AgentReadAPI {
         let pendingFields: [String]
         switch submit {
         case let .created(id, expires, fields):
+            recordDecision("prompt_opened", fields: fields, askID: id)
             askId = id
             expiresAt = expires
             pendingFields = fields
         case let .deduped(id, expires, fields):
+            recordDecision("prompt_pending", fields: fields, askID: id)
             askId = id
             expiresAt = expires
             pendingFields = fields
@@ -777,22 +755,10 @@ public struct AgentReadAPI {
         return mask
     }
 
-    private func rememberAttachmentContentAsk(
-        agentID: String,
-        message: ReadMessage,
-        resolution: ConditionalFieldResolution
-    ) {
-        guard resolution.prompted.attachmentContent else { return }
-        let key = AttachmentContentAskCache.Key(
-            agentID: agentID,
-            accountID: message.accountID,
-            placement: message.placement,
-            messageID: message.id
-        )
-        attachmentContentAskCache.store(
-            resolution.confirmed.attachmentContent ? .allow : .block,
-            for: key
-        )
+    private static var attachmentContentMask: GrantFields {
+        var mask = GrantFields.none
+        mask.attachmentContentMode = .on
+        return mask
     }
 
     /// Effective Attachment content bit after cache / content-only Ask (Off/On unchanged).
@@ -802,22 +768,13 @@ public struct AgentReadAPI {
         agentName: String,
         message: ReadMessage,
         filename: String
-    ) async throws -> (allowed: Bool, askBlocked: Bool) {
+    ) async throws -> (allowed: Bool, askAllowed: Bool, askBlocked: Bool, remembered: Bool) {
         switch fields.attachmentContentMode {
         case .on:
-            return (true, false)
+            return (true, false, false, false)
         case .off:
-            return (false, false)
+            return (false, false, false, false)
         case .ask:
-            let key = AttachmentContentAskCache.Key(
-                agentID: agentID,
-                accountID: message.accountID,
-                placement: message.placement,
-                messageID: message.id
-            )
-            if let cached = attachmentContentAskCache.decision(for: key) {
-                return (cached == .allow, cached == .block)
-            }
             switch resolveConditionalFields(
                 agentID: agentID,
                 agentName: agentName,
@@ -834,13 +791,17 @@ public struct AgentReadAPI {
                     limitingAskTo: ["Attachment content"],
                     filename: filename
                 ) {
-                    rememberAttachmentContentAsk(agentID: agentID, message: message, resolution: settled)
-                    return (settled.fields.attachmentContent, settled.blocked.attachmentContent)
+                    return (settled.fields.attachmentContent, settled.confirmed.attachmentContent, settled.blocked.attachmentContent, false)
                 }
                 throw pending
             case let .resolved(resolution):
-                rememberAttachmentContentAsk(agentID: agentID, message: message, resolution: resolution)
-                return (resolution.fields.attachmentContent, resolution.blocked.attachmentContent)
+                return (
+                    resolution.fields.attachmentContent,
+                    resolution.confirmed.attachmentContent,
+                    resolution.blocked.attachmentContent,
+                    !resolution.prompted.attachmentContent
+                        && (resolution.confirmed.attachmentContent || resolution.blocked.attachmentContent)
+                )
             }
         }
     }
@@ -1076,11 +1037,6 @@ public struct AgentReadAPI {
             case let .resolved(resolved):
                 resolution = resolved
             }
-            rememberAttachmentContentAsk(
-                agentID: agent.id,
-                message: message,
-                resolution: resolution
-            )
             // Refresh overlays after possible mid-Ask rule rematch.
             let appliedRules = effectiveGrant(for: probe, agentID: agent.id)?.applied ?? []
             let fields = resolution.fields
@@ -1332,7 +1288,10 @@ public struct AgentReadAPI {
                         bodyAccess: fields.body ? .notAvailable : .notGranted,
                         fields: fields,
                         attachments: auditAttachments,
-                        appliedRules: grant.applied
+                        appliedRules: grant.applied,
+                        conditionalFields: contentAccess.askAllowed ? Self.attachmentContentMask : nil,
+                        conditionalBlockedFields: contentAccess.askBlocked ? Self.attachmentContentMask : nil,
+                        conditionalCachedFields: contentAccess.remembered ? Self.attachmentContentMask : nil
                     )
                 ]
             )

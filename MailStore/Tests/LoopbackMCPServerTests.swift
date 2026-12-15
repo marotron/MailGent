@@ -21,6 +21,19 @@ struct LoopbackMCPServerTests {
         #expect(response.body.contains("unauthorized"))
     }
 
+    @Test func originHeaderIsRejectedEvenWithAValidBearer() async throws {
+        let env = try LoopbackFixture()
+        defer { env.remove() }
+
+        let response = await env.server.handle(LoopbackMCPRequest(
+            method: "POST", path: "/mcp",
+            headers: ["oRiGiN": "https://example.invalid", "Authorization": "Bearer \(env.credential)"],
+            body: Self.toolCallJSON(name: "search", arguments: ["query": "invoice"])
+        ))
+        #expect(response.status == 403)
+        #expect(!env.audit.entries().contains { $0.kind == .search })
+    }
+
     @Test func authenticatedSearchReturnsHits() async throws {
         let env = try LoopbackFixture()
         defer { env.remove() }

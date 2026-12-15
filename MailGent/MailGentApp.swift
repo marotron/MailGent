@@ -2,22 +2,37 @@ import SwiftUI
 
 @main
 struct MailGentApp: App {
-    @State private var session = CompanionSession()
+    @State private var session: CompanionSession?
 
     init() {
+        // The app is the host for Swift unit tests. Those tests construct their own fixtures.
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || NSClassFromString("XCTestCase") != nil {
+            _session = State(initialValue: nil)
+            return
+        }
+        #endif
+        _session = State(initialValue: CompanionSession())
         MailGentLog.trace("MailGent launched pid=\(ProcessInfo.processInfo.processIdentifier)")
     }
 
     var body: some Scene {
         MenuBarExtra {
-            MenuBarStatus(session: session)
-                .onAppear {
-                    #if DEBUG
-                    AskSandboxLaunch.openIfRequested()
-                    #endif
-                }
+            if let session {
+                MenuBarStatus(session: session)
+                    .onAppear {
+                        #if DEBUG
+                        AskSandboxLaunch.openIfRequested()
+                        #endif
+                    }
+            }
         } label: {
-            MenuBarIconLabel(agents: session.agents, source: session.source)
+            if let session {
+                MenuBarIconLabel(agents: session.agents, source: session.source)
+            } else {
+                Image(systemName: "envelope")
+            }
         }
         .menuBarExtraStyle(.window)
         .commands {
@@ -28,9 +43,10 @@ struct MailGentApp: App {
             }
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") {
-                    DetachedWindowHost.shared.showSettings(session: session)
+                    if let session { DetachedWindowHost.shared.showSettings(session: session) }
                 }
                 .keyboardShortcut(",", modifiers: .command)
+                .disabled(session == nil)
             }
         }
     }

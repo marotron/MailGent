@@ -1,5 +1,5 @@
 import Foundation
-import MailStore
+@testable import MailStore
 import Testing
 
 struct AuditLogTests {
@@ -381,30 +381,14 @@ struct AuditLogTests {
         #expect(audit.entries().map(\.agentName) == ["Cursor", "Cursor"])
     }
 
-    @Test func updateLastReplacesMatchingSummaries() {
+    @Test func summariesFollowTheInvocationAcrossInterleavedCalls() {
         let audit = AuditLog()
-        audit.append(
-            AuditEntry(
-                kind: .status,
-                agentID: "a",
-                agentName: "Cursor",
-                detail: "status",
-                requestSummary: "{}",
-                responseSummary: #"{"indexedCount":0}"#
-            )
-        )
-        audit.updateLast(
-            kind: .search,
-            responseSummary: "should-not-apply"
-        )
-        #expect(audit.entries()[0].responseSummary == #"{"indexedCount":0}"#)
-        audit.updateLast(
-            kind: .status,
-            requestSummary: "{}",
-            responseSummary: #"{"indexedCount":2,"lastIngestAt":"2026-08-22T19:30:18Z"}"#
-        )
-        #expect(audit.entries()[0].responseSummary.contains("lastIngestAt"))
-        #expect(intValue(jsonObject(audit.entries()[0].responseSummary)["indexedCount"]) == 2)
+        audit.append(AuditEntry(kind: .search, agentID: "a", agentName: "A", requestID: "first"))
+        audit.append(AuditEntry(kind: .search, agentID: "b", agentName: "B", requestID: "second"))
+        audit.updateRequest(id: "first", kind: .search, request: "query A", response: "result A")
+        #expect(audit.entries()[0].requestSummary == "query A")
+        #expect(audit.entries()[0].responseSummary == "result A")
+        #expect(audit.entries()[1].responseSummary.isEmpty)
     }
 }
 
