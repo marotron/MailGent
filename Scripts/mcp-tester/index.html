@@ -18,7 +18,10 @@
         <input id="bearer" type="password" spellcheck="false" placeholder="MAILGENT_BEARER" />
       </label>
       <button id="connect" type="button">Connect</button>
-      <div id="conn-status" class="conn-status muted">Not connected</div>
+      <div class="connection-info">
+        <div id="target-version" class="muted">Target MailGent: unknown</div>
+        <div id="conn-status" class="conn-status muted">Not connected</div>
+      </div>
     </header>
 
     <div class="shortcuts">
@@ -29,6 +32,7 @@
       <button type="button" data-shortcut="update" disabled>Update</button>
       <button type="button" data-shortcut="await_ask" disabled>Await ask (last askId)</button>
       <button type="button" data-shortcut="propose_send" disabled>Propose send</button>
+      <button type="button" data-shortcut="propose_send_attachments" disabled>Propose with attachments…</button>
       <button type="button" data-shortcut="await_propose_send" disabled>Await propose (last proposalId)</button>
     </div>
 
@@ -66,13 +70,29 @@
           <div id="history-summary" class="muted history-summary"></div>
         </div>
         <div class="history-actions">
-          <button id="export-session" type="button" title="Write exports/last-session.json + stamped copy">Export</button>
-          <button id="copy-session" type="button" title="Copy session JSON to clipboard">Copy log</button>
+          <button id="export-session" type="button" title="Export full requests and responses">Export payloads</button>
+          <button id="copy-session" type="button" title="Copy session metadata to clipboard">Copy log</button>
           <button id="clear-history" type="button" title="Clear history">Clear</button>
         </div>
+        <div class="selection-actions">
+          <button id="select-all-history" type="button">Select all</button>
+          <button id="copy-selected" type="button" title="Copy selected calls for agent" disabled>Copy selected</button>
+          <span id="selected-count" class="muted">0 selected</span>
+        </div>
+        <div class="muted export-status">Selected calls may include mail content.</div>
+        <div id="export-status" class="muted export-status" role="status"></div>
         <ul id="history" class="history-list"></ul>
-        <div id="export-status" class="muted export-status"></div>
       </aside>
     </div>
+    <dialog id="copy-selected-confirm" aria-labelledby="copy-selected-title">
+      <form method="dialog">
+        <strong id="copy-selected-title">Copy selected calls?</strong>
+        <p>Requests and responses may contain mail content.</p>
+        <div class="confirm-actions">
+          <button value="cancel">Cancel</button>
+          <button value="copy" class="primary">Copy selected</button>
+        </div>
+      </form>
+    </dialog>
   </body>
 </html>

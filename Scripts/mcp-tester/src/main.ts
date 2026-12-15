@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { idChip, idPrefix, identiconNode, looksLikeIdKey } from "./identicon";
+import mailGentVersionSource from "../../../MailStore/Sources/MailGentVersion.swift?raw";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
@@ -40,10 +41,8 @@ interface HistoryEntry {
 }
 
 interface SessionExport {
-  format: "mailgent-mcp-tester-session/v1";
+  format: "mailgent-mcp-tester-session/v2";
   exportedAt: string;
-  url: string;
-  serverLabel: string;
   connected: boolean;
   summary: {
     total: number;
@@ -56,12 +55,12 @@ interface SessionExport {
     seq: number;
     at: string;
     tool: string;
-    arguments: Record<string, Json>;
+    arguments?: Record<string, Json>;
     ok: boolean;
     elapsedMs: number;
-    preview: string;
-    payload: Json;
-    rpc: Json;
+    preview?: string;
+    payload?: Json;
+    rpc?: Json;
   }>;
 }
 
@@ -80,6 +79,13 @@ const SOFT_DEFAULTS: Record<string, number> = {
   await_propose_send: 60,
 };
 
+const marketingVersion = mailGentVersionSource.match(/static let marketing = "([^"]+)"/)?.[1];
+const releaseCandidate = mailGentVersionSource.match(/static let releaseCandidate = (\d+)/)?.[1];
+const targetVersion = marketingVersion && releaseCandidate !== undefined
+  ? `${marketingVersion}${Number(releaseCandidate) > 0 ? `-rc.${releaseCandidate}` : ""}`
+  : "unknown";
+document.querySelector("#target-version")!.textContent = `Target MailGent: ${targetVersion}`;
+
 const HIT_LIST_TOOLS = new Set(["list", "search", "list_new"]);
 const ID_FORM_KEYS = new Set(["accountID", "accountId", "id", "askId", "proposalId"]);
 
@@ -89,6 +95,7 @@ let connected = false;
 let inFlight = false;
 let history: HistoryEntry[] = [];
 let historyId = 0;
+const selectedHistory = new Set<number>();
 let lastAskId: string | null = null;
 let lastProposalId: string | null = null;
 let syncingForm = false;
@@ -114,12 +121,14 @@ const el = {
   historySummary: () => document.querySelector("#history-summary") as HTMLElement,
   exportSession: () => document.querySelector("#export-session") as HTMLButtonElement,
   copySession: () => document.querySelector("#copy-session") as HTMLButtonElement,
+  selectAllHistory: () => document.querySelector("#select-all-history") as HTMLButtonElement,
+  copySelected: () => document.querySelector("#copy-selected") as HTMLButtonElement,
+  selectedCount: () => document.querySelector("#selected-count") as HTMLElement,
   clearHistory: () => document.querySelector("#clear-history") as HTMLButtonElement,
   exportStatus: () => document.querySelector("#export-status") as HTMLElement,
   idStrip: () => document.querySelector("#id-strip") as HTMLElement,
 };
 
-let serverLabel = "";
 let persistTimer: number | null = null;
 
 function pretty(value: Json): string {
@@ -169,6 +178,9 @@ function setConnected(ok: boolean, message: string) {
       btn.disabled = !ok || !lastAskId || inFlight;
     } else if (name === "await_propose_send") {
       btn.disabled = !ok || !lastProposalId || inFlight;
+    } else if (name === "propose_send_attachments") {
+      const tool = tools.find((t) => t.name === "propose_send");
+      btn.disabled = !ok || inFlight || !("attachments" in schemaProperties(tool));
     } else if (name === "search") {
       btn.disabled = !ok || inFlight || !tools.some((t) => t.name === "search");
     } else {
@@ -433,7 +445,9 @@ function renderJsonResponse(payload: Json, isError: boolean, toolName?: string |
     payload &&
     typeof payload === "object" &&
     !Array.isArray(payload) &&
-    (payload as Record<string, Json>).status === "awaiting_user"
+    ["preparing_attachments", "attachment_preparation_failed", "awaiting_user", "handing_off", "delivery_unknown"].includes(
+      String((payload as Record<string, Json>).status),
+    )
   ) {
     node.appendChild(renderAwaitingBanner(payload as Record<string, Json>));
   }
@@ -461,11 +475,29 @@ function renderAwaitingBanner(payload: Record<string, Json>): HTMLElement {
   ban.className = "await-banner";
   const title = document.createElement("div");
   title.className = "await-title";
-  title.textContent = "awaiting_user — compare IDs with the Ask dialog";
+  const isProposal = typeof payload.proposalId === "string";
+  const status = String(payload.status);
+  title.textContent = status === "delivery_unknown"
+    ? "delivery_unknown — check Apple Mail; do not retry automatically"
+    : status === "attachment_preparation_failed"
+      ? "attachment_preparation_failed — no handoff occurred"
+      : status === "preparing_attachments"
+        ? "preparing_attachments — copying local files"
+        : status === "handing_off"
+          ? "handing_off — Apple Mail is processing the request"
+          : isProposal
+            ? "awaiting_user — waiting for proposal confirmation"
+            : "awaiting_user — compare IDs with the Ask dialog";
   ban.appendChild(title);
 
   const chips = document.createElement("div");
   chips.className = "await-chips";
+  if (typeof payload.proposalId === "string") {
+    const wrap = document.createElement("div");
+    wrap.appendChild(document.createTextNode("proposalId "));
+    wrap.appendChild(idChip(payload.proposalId));
+    chips.appendChild(wrap);
+  }
   if (typeof payload.askId === "string") {
     const wrap = document.createElement("div");
     wrap.appendChild(document.createTextNode("askId "));
@@ -504,17 +536,29 @@ function renderAwaitingBanner(payload: Record<string, Json>): HTMLElement {
     });
     actions.appendChild(awaitBtn);
   }
-  const reget = document.createElement("button");
-  reget.type = "button";
-  reget.className = "primary";
-  reget.textContent = "Re-get";
-  reget.addEventListener("click", () => {
-    const accountID = String(payload.accountID ?? "");
-    const placement = String(payload.placement ?? "");
-    const id = String(payload.id ?? "");
-    void fireGet({ accountID, placement, id });
-  });
-  actions.appendChild(reget);
+  if (isProposal) {
+    const awaitBtn = document.createElement("button");
+    awaitBtn.type = "button";
+    awaitBtn.textContent = "Await propose";
+    awaitBtn.addEventListener("click", () => {
+      const args = { proposalId: payload.proposalId as string, timeout: SOFT_DEFAULTS.await_propose_send };
+      selectTool("await_propose_send", args);
+      void callTool("await_propose_send", args);
+    });
+    actions.appendChild(awaitBtn);
+  } else {
+    const reget = document.createElement("button");
+    reget.type = "button";
+    reget.className = "primary";
+    reget.textContent = "Re-get";
+    reget.addEventListener("click", () => {
+      const accountID = String(payload.accountID ?? "");
+      const placement = String(payload.placement ?? "");
+      const id = String(payload.id ?? "");
+      void fireGet({ accountID, placement, id });
+    });
+    actions.appendChild(reget);
+  }
   ban.appendChild(actions);
   return ban;
 }
@@ -674,13 +718,15 @@ function pushHistory(entry: Omit<HistoryEntry, "id" | "at">) {
   };
   history.unshift(full);
   history = history.slice(0, 50);
+  const retained = new Set(history.map((item) => item.id));
+  for (const id of selectedHistory) if (!retained.has(id)) selectedHistory.delete(id);
   renderHistory(full.id);
   schedulePersist();
 }
 
-function historySummary() {
-  const total = history.length;
-  const failed = history.filter((h) => !h.ok).length;
+function historySummary(entries = history) {
+  const total = entries.length;
+  const failed = entries.filter((h) => !h.ok).length;
   const passed = total - failed;
   const verdict: SessionExport["summary"]["verdict"] =
     total === 0 ? "EMPTY" : failed === 0 ? "PASS" : "FAIL";
@@ -693,31 +739,31 @@ function historySummary() {
   };
 }
 
-function buildSessionExport(): SessionExport {
-  const chronological = [...history].reverse();
+function buildSessionExport(includePayloads: boolean, entries = history): SessionExport {
+  const chronological = [...entries].reverse();
   return {
-    format: "mailgent-mcp-tester-session/v1",
+    format: "mailgent-mcp-tester-session/v2",
     exportedAt: new Date().toISOString(),
-    url: el.url().value.trim(),
-    serverLabel,
     connected,
-    summary: historySummary(),
+    summary: historySummary(entries),
     calls: chronological.map((item, i) => ({
       seq: i + 1,
       at: item.at,
       tool: item.tool,
-      arguments: item.arguments,
       ok: item.ok,
       elapsedMs: item.elapsedMs,
-      preview: item.preview,
-      payload: item.payload,
-      rpc: item.rpc,
+      ...(includePayloads ? {
+        arguments: item.arguments,
+        preview: item.preview,
+        payload: item.payload,
+        rpc: item.rpc,
+      } : {}),
     })),
   };
 }
 
-function sessionJson(): string {
-  return JSON.stringify(buildSessionExport(), null, 2);
+function sessionJson(includePayloads = false): string {
+  return JSON.stringify(buildSessionExport(includePayloads), null, 2);
 }
 
 function schedulePersist() {
@@ -736,6 +782,7 @@ async function persistSession(stamp: boolean): Promise<string | null> {
   try {
     const path = await invoke<string>("save_session_export", {
       json,
+      stampedJson: stamp ? sessionJson(true) : null,
       stampName,
     });
     const s = historySummary();
@@ -750,10 +797,11 @@ async function persistSession(stamp: boolean): Promise<string | null> {
 }
 
 async function exportSession() {
+  if (!window.confirm("Export recorded requests and responses? They may contain mail content.")) return;
   const path = await persistSession(true);
   if (path) {
     try {
-      await navigator.clipboard.writeText(sessionJson());
+      await navigator.clipboard.writeText(sessionJson(true));
     } catch {
       /* clipboard optional */
     }
@@ -768,9 +816,28 @@ async function copySessionLog() {
   void persistSession(false);
 }
 
+async function copySelected() {
+  const entries = history.filter((item) => selectedHistory.has(item.id));
+  if (!entries.length) return;
+  const dialog = document.querySelector<HTMLDialogElement>("#copy-selected-confirm")!;
+  dialog.returnValue = "cancel";
+  dialog.showModal();
+  const confirmed = await new Promise<boolean>((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "copy"), { once: true });
+  });
+  if (!confirmed) return;
+  try {
+    await invoke("copy_text", { text: JSON.stringify(buildSessionExport(true, entries), null, 2) });
+    el.exportStatus().textContent = `Copied ${entries.length} selected ${entries.length === 1 ? "call" : "calls"} for agent`;
+  } catch (err) {
+    el.exportStatus().textContent = `Copy failed: ${err}`;
+  }
+}
+
 function clearHistory() {
   history = [];
   historyId = 0;
+  selectedHistory.clear();
   renderHistory();
   el.response().textContent = "History cleared.";
   el.callMeta().textContent = "";
@@ -785,16 +852,35 @@ function renderHistory(activeId?: number) {
     s.total === 0 ? "" : `${s.verdict} · ${s.passed}/${s.total}`;
   el.historySummary().classList.toggle("fail", s.verdict === "FAIL");
   el.historySummary().classList.toggle("pass", s.verdict === "PASS");
+  el.selectedCount().textContent = `${selectedHistory.size} selected`;
+  el.copySelected().disabled = selectedHistory.size === 0;
+  el.selectAllHistory().disabled = history.length === 0;
+  el.selectAllHistory().textContent = history.length > 0 && selectedHistory.size === history.length ? "Deselect all" : "Select all";
 
   for (const item of history) {
     const li = document.createElement("li");
+    li.classList.add("history-entry");
     li.classList.toggle("error", !item.ok);
     li.classList.toggle("active", item.id === activeId);
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = selectedHistory.has(item.id);
+    checkbox.setAttribute("aria-label", `Select ${item.tool} call at ${new Date(item.at).toLocaleTimeString()}`);
+    checkbox.addEventListener("click", (event) => event.stopPropagation());
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) selectedHistory.add(item.id);
+      else selectedHistory.delete(item.id);
+      renderHistory(activeId);
+    });
+    li.appendChild(checkbox);
+    const content = document.createElement("div");
+    content.className = "history-entry-content";
+    li.appendChild(content);
     const title = document.createElement("div");
     title.className = "tool-name";
     const clock = new Date(item.at).toLocaleTimeString();
     title.textContent = `${item.ok ? "✓" : "✗"} ${item.tool} · ${item.elapsedMs}ms · ${clock}`;
-    li.appendChild(title);
+    content.appendChild(title);
 
     const hits = extractHits(item.payload);
     if (hits.length > 0) {
@@ -806,7 +892,7 @@ function renderHistory(activeId?: number) {
       const label = document.createElement("span");
       label.textContent = `${hits.length} hits · ${truncate(first.subject, 40)}`;
       preview.appendChild(label);
-      li.appendChild(preview);
+      content.appendChild(preview);
     } else {
       const preview = document.createElement("div");
       preview.className = "history-preview";
@@ -824,7 +910,7 @@ function renderHistory(activeId?: number) {
       } else {
         preview.textContent = item.preview;
       }
-      li.appendChild(preview);
+      content.appendChild(preview);
     }
 
     li.addEventListener("click", () => {
@@ -855,7 +941,6 @@ async function connect() {
     const label = info?.name
       ? `${info.name}${info.version ? ` ${info.version}` : ""} · ${tools.length} tools`
       : `Connected · ${tools.length} tools`;
-    serverLabel = label;
     setConnected(true, label);
     if (!selectedTool && tools.length) {
       selectTool(tools[0].name);
@@ -959,6 +1044,16 @@ async function onShortcut(name: string) {
     await callTool("propose_send", args);
     return;
   }
+  if (name === "propose_send_attachments") {
+    selectTool("propose_send", {
+      to: "",
+      subject: "Attachment dogfood",
+      body: "Synthetic attachment dogfood",
+      attachments: [""],
+    });
+    el.argsJson().focus();
+    return;
+  }
   if (name === "search") {
     const q = window.prompt("search query", "");
     if (q == null) return;
@@ -999,6 +1094,12 @@ window.addEventListener("DOMContentLoaded", async () => {
   });
   el.exportSession().addEventListener("click", () => void exportSession());
   el.copySession().addEventListener("click", () => void copySessionLog());
+  el.copySelected().addEventListener("click", () => void copySelected());
+  el.selectAllHistory().addEventListener("click", () => {
+    if (selectedHistory.size === history.length) selectedHistory.clear();
+    else history.forEach((item) => selectedHistory.add(item.id));
+    renderHistory();
+  });
   el.clearHistory().addEventListener("click", clearHistory);
 
   el.call().classList.add("primary");

@@ -27,4 +27,4 @@ Live Finder icons on the volume: **MailGent.app**, **Applications**, and **Open 
 swift Scripts/release/dmg-assets/render-background.swift
 ```
 
-Copy printed `icon-slot centers` into `dmg.sh` (`ICON_*`) if the layout moved. Delete `DS_Store` and run `make dmg` so Finder layout regenerates. The script hides Finder’s path bar when it can; otherwise it adds one path-bar row to the window height.
+Copy printed `icon-slot centers` into `dmg.sh` (`ICON_*`) if the layout moved. Delete `DS_Store` and run `make dmg` so Finder layout regenerates. The script hides Finder’s path bar when it can and always reserves one path-bar row in the window height so the Keychain footer is not cropped.

@@ -6,6 +6,25 @@ const DEFAULT_URL: &str = "http://127.0.0.1:8788/mcp";
 const DEFAULT_HTTP_TIMEOUT_SECS: u64 = 35;
 const PROTOCOL_VERSION: &str = "2025-03-26";
 
+#[tauri::command]
+fn copy_text(text: String) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("/usr/bin/pbcopy")
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("start clipboard: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("clipboard input unavailable")?;
+    let write_result = stdin.write_all(text.as_bytes());
+    drop(stdin);
+    let status = child.wait().map_err(|e| format!("clipboard: {e}"))?;
+    write_result.map_err(|e| format!("write clipboard: {e}"))?;
+    if !status.success() {
+        return Err(format!("clipboard exited with {status}"));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Defaults {
@@ -245,18 +264,33 @@ fn tool_text_payload(rpc: &Value) -> (Value, bool) {
     }
 }
 
+fn write_private_export(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    let result = file.write_all(bytes).and_then(|_| std::fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
 /// Persist a session export under Scripts/mcp-tester/exports/ for agent verification.
 /// Always writes `last-session.json`. When `stamp_name` is set (e.g. `session-2026….json`),
 /// also writes that sibling file and returns its path.
 #[tauri::command]
-fn save_session_export(json: String, stamp_name: Option<String>) -> Result<String, String> {
+fn save_session_export(json: String, stamped_json: Option<String>, stamp_name: Option<String>) -> Result<String, String> {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../exports");
     std::fs::create_dir_all(&dir).map_err(|e| format!("create exports dir: {e}"))?;
 
     let latest = dir.join("last-session.json");
-    std::fs::write(&latest, json.as_bytes()).map_err(|e| format!("write last-session.json: {e}"))?;
+    write_private_export(&latest, json.as_bytes()).map_err(|e| format!("write last-session.json: {e}"))?;
 
-    if let Some(name) = stamp_name.filter(|n| !n.is_empty()) {
+    if let (Some(name), Some(stamped_json)) = (stamp_name.filter(|n| !n.is_empty()), stamped_json) {
         let safe = name
             .chars()
             .map(|c| {
@@ -268,7 +302,7 @@ fn save_session_export(json: String, stamp_name: Option<String>) -> Result<Strin
             })
             .collect::<String>();
         let stamped = dir.join(&safe);
-        std::fs::write(&stamped, json.as_bytes()).map_err(|e| format!("write {safe}: {e}"))?;
+        write_private_export(&stamped, stamped_json.as_bytes()).map_err(|e| format!("write {safe}: {e}"))?;
         return Ok(stamped
             .canonicalize()
             .unwrap_or(stamped)
@@ -288,6 +322,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
+            copy_text,
             get_defaults,
             mcp_connect,
             mcp_call,

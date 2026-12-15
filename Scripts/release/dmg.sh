@@ -21,9 +21,11 @@ ASSETS_DIR="$ROOT/Scripts/release/dmg-assets"
 BG_PNG="$ASSETS_DIR/background.png"
 
 # Finder window content matches the background logical size (PNG is 2× Retina).
-# The optional Finder path bar, if it refuses to hide, is added at layout time.
+# WIN_H = logical canvas height + title-bar chrome. PATHBAR_H is always reserved
+# in window bounds (even when AppleScript hides the path bar) so a sticky path
+# bar cannot crop the Keychain “Always Allow” line.
 WIN_W=552
-WIN_H=431
+WIN_H=453
 PATHBAR_H=28
 ICON_SIZE=64
 # Icon centers over empty slots in export.html (2/3 drag + 1/3 Open alias).
@@ -198,12 +200,12 @@ tell application "Finder"
     set current view of container window to icon view
     set toolbar visible of container window to false
     set statusbar visible of container window to false
-    set pathBarHeight to 0
     try
       set pathbar visible of container window to false
-      if pathbar visible of container window then set pathBarHeight to $PATHBAR_H
     end try
-    set the bounds of container window to {100, 100, $((100 + WIN_W)), $((100 + WIN_H)) + pathBarHeight}
+    -- Always reserve path-bar height: detection of a sticky path bar is flaky,
+    -- and a few empty points below the guide is better than a cropped footer.
+    set the bounds of container window to {100, 100, $((100 + WIN_W)), $((100 + WIN_H + PATHBAR_H))}
     set viewOptions to the icon view options of container window
     set arrangement of viewOptions to not arranged
     set icon size of viewOptions to $ICON_SIZE

@@ -15,7 +15,7 @@ The Release DMG Finder window shows a **2/3 drag + 1/3 Open** row, an illustrati
 
 Background is a **2× Retina** PNG measured from `#canvas` in `export.html`. Icon positions live in `Scripts/release/dmg.sh`.
 
-The packaging script requests Finder hide its path bar. If Finder keeps it visible, the script adds one path-bar row to the window height so the guide remains fully visible.
+The packaging script requests Finder hide its path bar and **always** reserves one path-bar row in the window height so a sticky path bar cannot crop the Keychain footer.
 
 ## User-facing steps (document the same everywhere)
 
