@@ -1,6 +1,6 @@
 # MailGent
 
-**0.28.0 alpha** — Let AI help with your email — without handing over your inbox. MailGent is a gatekeeper between Apple Mail and your AI agents: Cursor and Grok talk to it over local MCP, you choose the slice they can see, secrets are redacted on-device, and every request is logged.
+**0.29.0 alpha** — Let AI help with your email — without handing over your inbox. MailGent is a gatekeeper between Apple Mail and your AI agents: Cursor and Grok talk to it over local MCP, you choose the slice they can see, secrets are redacted on-device, and every request is logged.
 
 **Early alpha.** Local Apple Mail read, per-agent grants, Ask prompts, leak guard, secret constants, and a full access log work today. Agents can draft, and (when you enable it) propose a send you confirm in MailGent before Apple Mail sends. They cannot delete. Gmail/Yahoo and remote agents are not in this build.
 
@@ -56,6 +56,7 @@ What this alpha can do today. Fold new `CHANGELOG` items into the matching secti
 ### Agents (MCP)
 
 - Pair **Cursor** and/or **Grok Bot** as separate machine-local agents (each gets its own Bearer)
+- MailGent stores pairing credentials in macOS Keychain and agent metadata in Application Support.
 - Loopback only: `http://127.0.0.1:8788/mcp` — change the port in Settings → General (avoid 8787; reserved for Cursor OAuth callbacks)
 - Control Center agent cards: Show / Hide MCP config, Copy Bearer / Copy MCP config, revoke with confirmation; paired agents show as glyphs in the menu bar. **Show agent setup instructions** expands a copyable connection and safe-use guide; **Copy instructions** remains visible when collapsed. The guide contains no Bearer; copy credentials separately.
 - Agents talk to MailGent over MCP; MailGent has no built-in AI
@@ -118,7 +119,6 @@ What this alpha can do today. Fold new `CHANGELOG` items into the matching secti
 - Credit-card detector requires a Luhn check; password patterns redact only the secret value (`password: …`), while `token=…` still redacts the whole assignment
 - A match after an emoji (or any other multi-unit character) is redacted in place; that scan no longer quits the app
 - When **Secret constants** are enabled, each stored constant value is also scanned as a leak-guard pattern (`secret_constant`); allowlisted agents see `[redacted:name]`, others see `[redacted]`
-- Access Log **Select for Agent** lets you select calls and copy their recorded requests and responses for review.
 - Access Log records per-hit originals (and body line numbers on new entries) so you can inspect what was redacted or replaced
 
 ### Secret constants
@@ -133,6 +133,10 @@ What this alpha can do today. Fold new `CHANGELOG` items into the matching secti
 ### Access log
 
 - Every agent tool call is logged with exactly what the agent received (sanitized / withheld overlays), including `list_secrets`, `await_propose_send`, and `await_ask`
+- **All**, **Zen**, and **Monk** views: expand linked calls and repeated searches/lists in a second lane; Zen and Monk keep the same order and Monk dims unrelated rows. **Select for Agent** copies individual calls or a whole group (diagnostic summary or recorded requests/responses). **Call order** puts the time between spread-out group members in the lane column, turned 90 degrees along the lane line. In **Zen**/**Monk** the focused row shows a pale blue tint with a coloured left bar (group members share the tint); **All** tints the focused row only
+- Left list shows bare Ask states (`awaiting_user`, `allow`, `block`, `expired`) without the full Ask UUID and account rows from **INBOX** without the Account UUID (hover chips still show the full IDs; the right-panel JSON and search by full ID are unchanged); timestamps at the end of each row print in full instead of truncating to `...Dec`
+- Local Ask diagnostics keep a bounded history of field-level decisions with pseudonymous identifiers. Attachment Content uses the same **Remember Ask decisions** settings as other fields.
+- MCP tester History lets you select calls and copy their requests and responses for an agent to investigate
 - Formatted `list_secrets` shows a compact Secret constants list (one line each; expand one at a time for label/hint; sidebar `N secrets`) — values are never logged
 - Soft `await_propose_send` / `await_ask` `awaiting_user` polls are omitted by default; Settings → Access log → **Log soft-wait polls** (when propose-send is on) logs them too. Terminal await outcomes and errors always appear (as type `await_propose_send` / `await_ask`)
 - Propose-send rows show a short `proposalId` chip, clearer `status · outcome` compact responses, and call duration labels
@@ -155,7 +159,7 @@ What this alpha can do today. Fold new `CHANGELOG` items into the matching secti
 ### Drafts
 
 - Agents can create/update drafts in a MailGent-owned ledger (in memory)
-- Drafts are **not** written into Mail.app; body-only drafts stay in MailGent and show in the Access Log
+- Drafts stay in MailGent and show in the Access Log. Draft attachments use the same approved folder and per-agent permission as send proposals.
 - With **Allow agents to propose sending mail** on, `propose_send` acknowledges the request and opens a confirm dialog (Formatted|Raw preview with hover zoom and optional approved attachments); the confirm counts toward the menu-bar **Needs your action** badge. The agent calls `await_propose_send` for `{ outcome }` (or still-waiting / expired). Same envelope (to/cc/bcc/sender/subject) reuses one open confirm; after **Send**, bare re-propose returns `already_sent` for the hard-timeout window. **Send** reports Automation handoff in-dialog; **Open in Mail** opens a visible compose. Neither path is SMTP from MailGent. From is resolved against Mail’s live accounts and fails closed if it would not stick. For an uncertain handoff, check Apple Mail instead of automatically retrying.
 - With **Propose-send edit / revise** Experimental on, that confirm is always the extended editable shell (pins, Ask to look / revise, draft history; empty Cc/Bcc hidden behind From `+`, × to remove) whether or not a context rail is present. Pins ride only on look/revise; `outcome: send` is terminal and does not carry passage `references`
 - With **Secret constants** on, draft and propose-send bodies may include `{{mg:name}}` placeholders; confirm UI resolves them for you (agent results stay tokenized); extended confirm shows the replaced strip for the browsed draft
@@ -163,7 +167,7 @@ What this alpha can do today. Fold new `CHANGELOG` items into the matching secti
 
 ### Install (DMG)
 
-- Pretty Finder install window: drag to Applications, optional Keychain guidance for Secret constants, and Gatekeeper instructions. The path bar is hidden when Finder permits it; the layout still has room if Finder keeps it visible.
+- Pretty Finder install window: drag to Applications, optional Keychain guidance for Secret constants, and Gatekeeper instructions. The path bar is hidden when Finder permits it; the layout still has room if Finder keeps it visible, and the window always reserves path-bar height with extra bottom padding so the Keychain **Always Allow** line is never cropped
 - **Open MailGent** Finder alias in the DMG launches the app from Applications after drag-install (CI builds set the Finder alias bit so the icon and double-click work; Open slot aligns with the drag-row icons)
 - Background is Retina-scaled so the guide fills the DMG window on HiDPI displays
 
@@ -174,7 +178,6 @@ Do not advertise these as shipped:
 - Gmail/Yahoo OAuth
 - Unattended send, move, or trash (propose_send is confirm-only for new plain messages)
 - Approval queue list
-- Keychain pairing
 - Persisted drafts
 
 ## Requirements

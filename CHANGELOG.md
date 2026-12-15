@@ -6,6 +6,34 @@ Format: [Keep a Changelog](https://keepachangelog.com/). While a line is a **rel
 
 Release section headings use semver only (`## [0.4.0]`). **alpha** stays in README / About / GitHub titles. **`-rc.N`** is display/MCP only — never in `MARKETING_VERSION` or ship tags.
 
+## [Unreleased]
+
+## [0.29.0] - 2026-12-15
+
+### Added
+
+- Access Log adds **All**, **Zen**, and **Monk** views. Expand linked calls and repeated searches or lists in a second lane. Zen and Monk keep the same order, and Monk dims unrelated rows.
+- **Select for Agent** lets you copy individual calls or a whole group. Preview either a diagnostic summary or the recorded requests and responses before copying.
+
+- MCP tester History lets you select calls and copy their requests and responses for an agent to investigate.
+
+- Local Ask diagnostics record field-level Allows, Blocks, and remembered decisions using pseudonymous identifiers and a bounded history.
+
+### Changed
+
+- Access Log list selection in **Zen** and **Monk**: the focused row in the left list no longer fills solid blue → it shows a pale blue tint, a coloured bar on the left edge, and a bolder title, so the round lane icons and count badges stay visible on the row. Selecting a group root or any member of the open group gives every visible member of that group the lighter pale tint; **Monk** still dims unrelated rows. **All** shows the pale tint and left bar on the focused row only. **Select for Agent** ticks stay in the circles and do not change the row fill. Clicking anywhere in a row selects it, arrow keys move through rows now that the list owns no system selection, and selecting a row no longer rebuilds the whole log, so clicks and arrow-key movement stay quick on large logs.
+- Access Log **Call order** in **Zen** and **Monk**: with **Call order** on, the time between spread-out members of the open group now sits in the same lane column as the order numbers, turned 90 degrees so it runs along the lane line on its row → the separate horizontal duration column to the right of the order numbers is removed, and the row titles start further left.
+
+### Fixed
+
+- Access Log left list Ask and account rows: **awaiting_user · <Ask UUID>** now shows only **awaiting_user** (same shortening for **allow**, **block**, **expired**, and the other Ask states), the clock identicon chip stays in the row and hovering it still shows **Ask ID <uuid>**; account rows now start at **INBOX** instead of the Account UUID (for example **INBOX/<message ID>**), with the account chip hover still showing the full Account ID. The right panel Request/Response JSON still shows the full `askId` / `accountID`, and searching a full ID still finds the row.
+- Access Log left list timestamps: the date/time at the right end of each row now prints in full → **15 Dec, 08:48:03 – 09:03:33** instead of **...Dec, 08:48:03 – 09:03:33**; the request/response text truncates first when a row is squeezed, so the timestamp and its duration keep their whole label.
+- DMG install guide: Finder window always reserves path-bar height and the background has more bottom padding, so the Keychain **Always Allow** line is no longer cropped at the foot of the window.
+
+- Attachment access uses the same Remember setting and expiry as other Ask fields. Access Log identifies remembered attachment decisions.
+- Concurrent MCP responses stay attached to their own Access Log rows, and audit snapshots are saved in order.
+- The local MCP listener rejects browser-origin requests. MailGent restricts access to local pairing and audit files and keeps dynamic values private in app diagnostics.
+
 ## [0.28.0] - 2026-12-10
 
 ### Added

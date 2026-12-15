@@ -477,8 +477,13 @@ public struct AuditPlacementRef: Equatable, Hashable, Codable, Sendable {
     public var rowID: String { "\(accountID)/\(placement)" }
 }
 
+enum AuditRequestContext {
+    @TaskLocal static var id: String?
+}
+
 public struct AuditEntry: Equatable, Sendable, Identifiable {
     public let id: String
+    public let requestID: String?
     public let kind: AuditKind
     public let agentID: String
     public let agentName: String
@@ -503,9 +508,11 @@ public struct AuditEntry: Equatable, Sendable, Identifiable {
         responseSummary: String = "",
         messages: [AuditMessageRef] = [],
         placements: [AuditPlacementRef] = [],
-        outcome: AuditOutcome = .ok
+        outcome: AuditOutcome = .ok,
+        requestID: String? = nil
     ) {
         self.id = id
+        self.requestID = requestID ?? AuditRequestContext.id
         self.kind = kind
         self.agentID = agentID
         self.agentName = agentName
@@ -537,7 +544,8 @@ public struct AuditEntry: Equatable, Sendable, Identifiable {
             responseSummary: response,
             messages: messages,
             placements: placements,
-            outcome: outcome
+            outcome: outcome,
+            requestID: requestID
         )
     }
 }
@@ -545,7 +553,11 @@ public struct AuditEntry: Equatable, Sendable, Identifiable {
 public final class AuditLog: @unchecked Sendable {
     public static let messageRefCap = 25
 
-    public var policy: AuditRetention
+    private var retention: AuditRetention
+    public var policy: AuditRetention {
+        get { lock.withLock { retention } }
+        set { lock.withLock { retention = newValue } }
+    }
     private let fileURL: URL?
     private var storage: [AuditEntry] = []
     private let lock = NSLock()
@@ -554,7 +566,7 @@ public final class AuditLog: @unchecked Sendable {
 
     public init(fileURL: URL? = nil, policy: AuditRetention = .unlimited) {
         self.fileURL = fileURL
-        self.policy = policy
+        self.retention = policy
         lock.lock()
         loadLocked()
         let trimmed = Self.trimmed(storage, policy: policy, now: Date())
@@ -572,19 +584,12 @@ public final class AuditLog: @unchecked Sendable {
         }
     }
 
-    /// Overwrite summaries on the newest entry when it matches `kind`.
-    /// Used by the MCP layer to store the exact tool JSON the agent received.
-    public func updateLast(
-        kind: AuditKind,
-        requestSummary: String? = nil,
-        responseSummary: String? = nil
-    ) {
+    /// Update the row emitted by this invocation, even if other calls have logged since.
+    func updateRequest(id: String, kind: AuditKind, request: String, response: String) {
         mutate { storage in
-            guard let last = storage.last, last.kind == kind else { return }
-            storage[storage.count - 1] = last.withSummaries(
-                request: requestSummary ?? last.requestSummary,
-                response: responseSummary ?? last.responseSummary
-            )
+            guard let index = storage.lastIndex(where: { $0.requestID == id && $0.kind == kind })
+            else { return }
+            storage[index] = storage[index].withSummaries(request: request, response: response)
         }
     }
 
@@ -621,13 +626,11 @@ public final class AuditLog: @unchecked Sendable {
         lock.lock()
         let before = storage
         body(&storage)
-        storage = Self.trimmed(storage, policy: policy, now: now)
-        let snapshot = storage
-        let changed = snapshot != before
+        storage = Self.trimmed(storage, policy: retention, now: now)
+        let changed = storage != before
+        if changed { persist(storage) }
         lock.unlock()
-        guard changed else { return }
-        persist(snapshot)
-        onChange?()
+        if changed { onChange?() }
     }
 
     private func loadLocked() {
@@ -657,7 +660,7 @@ public final class AuditLog: @unchecked Sendable {
                 at: fileURL.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
-            try Self.encode(entries).write(to: fileURL, options: .atomic)
+            try OwnerOnlyFile.write(Self.encode(entries), to: fileURL)
         } catch {
             // Keep the in-memory log; disk is best-effort.
         }

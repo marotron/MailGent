@@ -162,7 +162,7 @@ button.primary {
 
 .workspace {
   display: grid;
-  grid-template-columns: 15rem minmax(0, 1fr) 16rem;
+  grid-template-columns: 15rem minmax(0, 1fr) 256px;
   min-height: 0;
   height: 100%;
 }
@@ -199,21 +199,61 @@ button.primary {
   font-weight: 600;
 }
 
-.history-actions {
+.history-actions,
+.selection-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem;
+  gap: 4px;
+  align-items: center;
 }
 
-.history-actions button {
+.history-actions button,
+.selection-actions button {
   font-size: 11px;
-  padding: 0.25rem 0.45rem;
+  padding: 3px 5px;
+  white-space: nowrap;
+}
+
+.selection-actions .muted {
+  font-size: 11px;
+}
+
+.history-entry {
+  display: flex;
+  gap: 0.4rem;
+  align-items: flex-start;
+}
+
+.history-entry input {
+  margin: 0.2rem 0 0;
+}
+
+.history-entry-content {
+  min-width: 0;
 }
 
 .export-status {
   font-size: 11px;
   line-height: 1.35;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+
+dialog {
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  max-width: 24rem;
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.3);
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
 }
 
 .center-pane {

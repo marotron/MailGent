@@ -10,21 +10,11 @@ enum MailGentLog {
         ProcessInfo.processInfo.environment["MAILGENT_VERBOSE"] == "1"
     }
 
-    /// Always mirrors to stderr so Xcode's debug console and `log stream` show output.
     static func trace(_ message: String) {
-        let line = "[MailGent] \(message)"
-        index.info("\(message, privacy: .public)")
-        fputs(line + "\n", stderr)
-        fflush(stderr)
-        NSLog("%@", line)
+        index.info("\(message, privacy: .private)")
     }
 
-    /// Grant load/save trail. Public text only — no credentials or message bodies.
     static func grantsEvent(_ message: String) {
-        let line = "[MailGent][grants] \(message)"
-        grants.info("\(message, privacy: .public)")
-        fputs(line + "\n", stderr)
-        fflush(stderr)
-        NSLog("%@", line)
+        grants.info("\(message, privacy: .private)")
     }
 }

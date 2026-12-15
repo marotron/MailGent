@@ -233,12 +233,23 @@ public final class PendingAskRegistry: @unchecked Sendable {
 
     /// Record a terminal human / rematch decision. Second resolve is a no-op.
     @discardableResult
-    public func resolve(askId: String, decision: PendingAskDecision) -> Bool {
+    public func resolve(
+        askId: String,
+        decision: PendingAskDecision,
+        beforePublishing: (() -> Void)? = nil
+    ) -> Bool {
         lock.lock()
         guard var entry = entries[askId], entry.terminal == nil else {
             lock.unlock()
             return false
         }
+        guard entry.expiresAt > now() else {
+            lock.unlock()
+            expire(id: askId)
+            return false
+        }
+        // Make remembered fields visible before the terminal result can wake a retry.
+        beforePublishing?()
         switch decision {
         case .allow:
             entry.terminal = .allow

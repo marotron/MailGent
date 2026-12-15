@@ -70,13 +70,29 @@
           <div id="history-summary" class="muted history-summary"></div>
         </div>
         <div class="history-actions">
-          <button id="export-session" type="button" title="Write exports/last-session.json + stamped copy">Export</button>
-          <button id="copy-session" type="button" title="Copy session JSON to clipboard">Copy log</button>
+          <button id="export-session" type="button" title="Export full requests and responses">Export payloads</button>
+          <button id="copy-session" type="button" title="Copy session metadata to clipboard">Copy log</button>
           <button id="clear-history" type="button" title="Clear history">Clear</button>
         </div>
+        <div class="selection-actions">
+          <button id="select-all-history" type="button">Select all</button>
+          <button id="copy-selected" type="button" title="Copy selected calls for agent" disabled>Copy selected</button>
+          <span id="selected-count" class="muted">0 selected</span>
+        </div>
+        <div class="muted export-status">Selected calls may include mail content.</div>
+        <div id="export-status" class="muted export-status" role="status"></div>
         <ul id="history" class="history-list"></ul>
-        <div id="export-status" class="muted export-status"></div>
       </aside>
     </div>
+    <dialog id="copy-selected-confirm" aria-labelledby="copy-selected-title">
+      <form method="dialog">
+        <strong id="copy-selected-title">Copy selected calls?</strong>
+        <p>Requests and responses may contain mail content.</p>
+        <div class="confirm-actions">
+          <button value="cancel">Cancel</button>
+          <button value="copy" class="primary">Copy selected</button>
+        </div>
+      </form>
+    </dialog>
   </body>
 </html>

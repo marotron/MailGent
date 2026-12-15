@@ -30,13 +30,13 @@ struct PairedAgentCredential: Identifiable, Equatable {
 @Observable
 final class AgentBridge {
     let audit: AuditLog
+    private let askDiagnostics: AskDecisionDiagnostics?
     private var pairingStorageAvailable = true
     let pairing: Pairing
     let grants = GrantGate()
     let rules = RuleStore()
     let ledger = DraftLedger()
     let conditionalAccessPrompt = ConditionalAccessPromptCoordinator()
-    let attachmentContentAskCache = AttachmentContentAskCache()
     private let attachmentAccess = AttachmentAccessController()
     let fieldAskDecisionCache: FieldAskDecisionCache
     /// askIds with a detached present Task in flight (before the window is registered).
@@ -196,6 +196,15 @@ final class AgentBridge {
 
     init() {
         audit = AuditLog(fileURL: AgentBridge.auditFileURL)
+        do {
+            askDiagnostics = try AskDecisionDiagnostics(
+                fileURL: AgentBridge.auditFileURL.deletingLastPathComponent()
+                    .appendingPathComponent("ask-diagnostics.json")
+            )
+        } catch {
+            askDiagnostics = nil
+            MailGentLog.trace("Ask diagnostics could not open: \(error)")
+        }
         fieldAskDecisionCache = FieldAskDecisionCache(fileURL: AgentBridge.askDecisionsFileURL)
         pairing = Pairing(audit: audit)
         MailAttachmentStager.sweepStaleBatches()
@@ -334,15 +343,18 @@ final class AgentBridge {
     var hasAuditOlderThan24Hours: Bool {
         _ = auditRevision
         let cutoff = Date().addingTimeInterval(-86_400)
-        return audit.entries().contains { $0.at < cutoff }
+        return audit.entries().contains { $0.at < cutoff } || askDiagnostics?.hasEntries(olderThan: cutoff) == true
     }
 
     func removeAllAudit() {
         audit.removeAll()
+        askDiagnostics?.removeAll()
     }
 
     func removeAuditOlderThan24Hours() {
-        audit.removeOlderThan(Date().addingTimeInterval(-86_400))
+        let cutoff = Date().addingTimeInterval(-86_400)
+        audit.removeOlderThan(cutoff)
+        askDiagnostics?.removeOlderThan(cutoff)
     }
 
     /// Auto-pair Cursor only when nothing is persisted yet. Never auto-pairs Grok Bot.
@@ -1000,7 +1012,7 @@ final class AgentBridge {
                 leakGuard: makeLeakGuard(),
                 rules: rules,
                 audit: audit,
-                attachmentContentAskCache: attachmentContentAskCache,
+                askDiagnostics: askDiagnostics,
                 fieldAskDecisionCache: fieldAskDecisionCache,
                 allowConditionalAccessPrompts: MailGentPreferences.allowConditionalAccessPrompts,
                 askDecisionCachePolicy: MailGentPreferences.askDecisionCachePolicy,
@@ -1207,7 +1219,11 @@ final class AgentBridge {
         guard let index = pairedAgents.firstIndex(where: { $0.id == agentID }) else { return }
         let removed = pairedAgents[index]
         pairing.revoke(agentID: agentID)
-        try? PairingKeychain.remove(agentID)
+        do {
+            try PairingKeychain.remove(agentID)
+        } catch {
+            MailGentLog.trace("Pairing Keychain removal failed: \(error)")
+        }
         grants.revokeAll(agentID: agentID)
         fieldAskDecisionCache.removeAll(forAgentID: agentID)
         pairedAgents.remove(at: index)
@@ -1637,7 +1653,7 @@ final class AgentBridge {
             leakGuard: makeLeakGuard(),
             rules: rules,
             audit: existing.audit,
-            attachmentContentAskCache: attachmentContentAskCache,
+            askDiagnostics: askDiagnostics,
             fieldAskDecisionCache: fieldAskDecisionCache,
             allowConditionalAccessPrompts: MailGentPreferences.allowConditionalAccessPrompts,
             askDecisionCachePolicy: MailGentPreferences.askDecisionCachePolicy,
@@ -1760,47 +1776,37 @@ final class AgentBridge {
     ) {
         guard let host = loopbackHost else { return }
         switch finish.outcome {
-        case .allow:
-            guard host.pendingAsks.resolve(askId: askId, decision: .allow) else { return }
-            writeAskDecisionCache(
-                context: context,
-                decision: .allow,
-                rememberThisDecision: finish.rememberThisDecision
+        case .allow, .block:
+            guard let decision = finish.outcome.decision else { return }
+            let policy = MailGentPreferences.askDecisionCachePolicy
+            let remember = AskRememberCaption.shouldWrite(
+                policy: policy, rememberThisDecision: finish.rememberThisDecision
             )
-        case .block:
-            guard host.pendingAsks.resolve(askId: askId, decision: .block) else { return }
-            writeAskDecisionCache(
-                context: context,
-                decision: .block,
-                rememberThisDecision: finish.rememberThisDecision
-            )
+            let decidedAt = Date()
+            let resolved = host.pendingAsks.resolve(
+                askId: askId, decision: decision == .allow ? .allow : .block
+            ) {
+                guard remember else { return }
+                self.fieldAskDecisionCache.store(
+                    decision, agentID: context.agentID, accountID: context.accountID,
+                    placement: context.placement, messageID: context.messageID,
+                    fields: context.requestedFields, policy: policy, now: decidedAt
+                )
+            }
+            if resolved {
+                askDiagnostics?.record(
+                    source: "user_" + decision.rawValue, agentID: context.agentID,
+                    accountID: context.accountID, placement: context.placement,
+                    messageID: context.messageID, fields: context.requestedFields,
+                    askID: askId, at: decidedAt, remembered: remember,
+                    expiresAt: remember ? policy.ttlSeconds.map { decidedAt.addingTimeInterval($0) } : nil,
+                    scope: remember ? policy.shareScope : nil
+                )
+            }
         case .recheck:
             _ = host.pendingAsks.resolve(askId: askId, decision: .superseded)
         case .dismissed:
             _ = host.pendingAsks.resolve(askId: askId, decision: .dismissed)
-        }
-    }
-
-    private func writeAskDecisionCache(
-        context: ConditionalAccessPromptContext,
-        decision: ConditionalAccessDecision,
-        rememberThisDecision: Bool
-    ) {
-        let policy = MailGentPreferences.askDecisionCachePolicy
-        guard AskRememberCaption.shouldWrite(
-            policy: policy,
-            rememberThisDecision: rememberThisDecision
-        ) else { return }
-        for label in context.requestedFields {
-            fieldAskDecisionCache.store(
-                decision,
-                agentID: context.agentID,
-                accountID: context.accountID,
-                placement: context.placement,
-                messageID: context.messageID,
-                field: label,
-                policy: policy
-            )
         }
     }
 
@@ -1829,7 +1835,7 @@ final class AgentBridge {
             return
         }
         do {
-            try out.write(to: url, options: .atomic)
+            try OwnerOnlyFile.write(out, to: url)
             MailGentLog.trace("synced Cursor mcp.json Bearer")
         } catch {
             MailGentLog.trace("Cursor mcp.json sync failed: \(error)")
@@ -1856,7 +1862,7 @@ final class AgentBridge {
             return
         }
         do {
-            try out.write(to: url, options: .atomic)
+            try OwnerOnlyFile.write(out, to: url)
             MailGentLog.trace("cleared Cursor mcp.json mailgent entry")
         } catch {
             MailGentLog.trace("Cursor mcp.json clear failed: \(error)")

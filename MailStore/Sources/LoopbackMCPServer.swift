@@ -88,6 +88,11 @@ public struct LoopbackMCPServer {
             return LoopbackMCPResponse(status: 404, body: #"{"error":"not_found"}"#)
         }
 
+        // Native clients omit Origin. MailGent does not serve browser-origin requests.
+        guard !request.headers.keys.contains(where: { $0.lowercased() == "origin" }) else {
+            return LoopbackMCPResponse(status: 403, body: #"{"error":"forbidden_origin"}"#)
+        }
+
         if request.method.uppercased() == "GET" {
             return LoopbackMCPResponse(status: 405, body: #"{"error":"method_not_allowed"}"#)
         }
@@ -150,7 +155,10 @@ public struct LoopbackMCPServer {
                     return try indexingUnavailable(id: id, snapshot: indexSnapshot)
                 }
                 do {
-                    let text = try await callTool(name: name, arguments: arguments, credential: credential)
+                    let requestID = UUID().uuidString
+                    let text = try await AuditRequestContext.$id.withValue(requestID) {
+                        try await callTool(name: name, arguments: arguments, credential: credential)
+                    }
                     // list_secrets / soft-await tools own their audit rows (incl. soft-wait skip).
                     if let kind = AuditKind(toolName: name),
                        kind != .listSecrets,
@@ -163,10 +171,11 @@ public struct LoopbackMCPServer {
                         if auditArguments.removeValue(forKey: "attachments") != nil {
                             auditArguments["attachments"] = "[redacted]"
                         }
-                        host.audit?.updateLast(
+                        host.audit?.updateRequest(
+                            id: requestID,
                             kind: kind,
-                            requestSummary: AuditJSON.json(auditArguments),
-                            responseSummary: Self.auditResponseSummary(kind: kind, toolText: text)
+                            request: AuditJSON.json(auditArguments),
+                            response: Self.auditResponseSummary(kind: kind, toolText: text)
                         )
                     }
                     let envelope: [String: Any] = [

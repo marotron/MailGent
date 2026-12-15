@@ -56,8 +56,9 @@ The connection bar shows **Target MailGent**, taken from this checkout's version
 3. Soft timeout defaults: `await_ask` **25**, `await_propose_send` **60**. HTTP client budget is at least ~35s (soft + 10). `await_ask` terminals: `allow` | `block` | `expired` | `superseded` | `dismissed` (close / ⌘W).
 4. `list` / `search` / `list_new` render a hit list: **Get** fires `get` immediately; **Fill** only seeds args; **Open** calls `open_in_mail`. Double-click a row = Get. `list` / `search` schema fields include optional `accountID` / `placement` / `limit` / `cursor` (scope one account before calling a quiet inbox “stale”). `status` / `update` include grant-filtered `accounts[].newestMessageDate` for per-inbox freshness.
 5. Identicons on account / message / ask IDs (same seed → same face) so you can match the Ask dialog’s account prefix at a glance.
-6. Shortcuts: Status · List · List new · Search… · Update · Await ask (last `askId`) · Propose send · **Propose with attachments…** · Await propose (last `proposalId`).
-7. **Session export** (History pane): each call auto-saves to `Scripts/mcp-tester/exports/last-session.json`. **Export** also writes a stamped copy + copies JSON to the clipboard. **Copy log** copies only. Bearer is never written.
+6. Shortcuts: Status · List · List new · Search… · Update · Await ask (last `askId`) · Propose send · Propose with attachments… · Await propose (last `proposalId`). The attachment shortcut is enabled only when the connected server advertises an `attachments` argument; it fills the form without sending. Use synthetic files in an allowed attachment root and a controlled recipient, and review the arguments before calling.
+7. **Session export** (History pane): each call auto-saves to `Scripts/mcp-tester/exports/last-session.json`. **Copy log** copies the same metadata. **Export payloads** asks for confirmation before writing a stamped full capture and copying it to the clipboard. Full captures can contain mail content.
+8. **Copy selected**: check individual History calls (or use **Select all**), then confirm to copy only those calls and their full requests and responses. Paste the JSON into the agent conversation. The selected capture can contain mail content; it does not replace the automatic metadata export.
 
 ### Live attachment dogfood
 
@@ -69,7 +70,7 @@ Use synthetic files and an account/address you control. This is a manual live te
    ["résumé ☃.txt", {"path": "second.txt", "filename": "名.txt"}]
    ```
 
-   The shortcut only fills arguments. Edit `to` to a controlled test address, review the rest, and click **Call**. Raw JSON also supports an omitted `attachments` field or `[]`. History and session exports contain arguments, including paths and addresses; treat them as local sensitive data.
+   The shortcut only fills arguments. Edit `to` to a controlled test address, review the rest, and click **Call**. Raw JSON also supports an omitted `attachments` field or `[]`. Full History captures can contain arguments such as paths and addresses.
 2. **Wait** → Expect `status: preparing_attachments` and a `proposalId`. Click **Await propose (last proposalId)** → expect `preparing_attachments` while copying, then `awaiting_user` with attachment metadata and a confirmation window. Inspect the filenames and original paths in the window. An `attachment_preparation_failed` result means nothing was handed to Mail. If `deduped` returns a different `proposalId`, await that ID.
 3. **Remove** → In the confirmation window remove one attachment, then choose **Open in Mail**. Expect `outcome: opened_in_mail` and a visible compose containing only the remaining attachment with its Unicode filename intact. Mail may briefly show the compose while it is being populated; MailGent adds attachments before recipients. Inspect the compose, then discard it. If the handoff fails, check Mail and Drafts before trying again. Use a fresh subject for each independent proposal.
 4. **Send handoff** → Only if you explicitly intend a real test message, propose again to your controlled mailbox and choose **Send**. Expect the confirmation’s **Handed to Apple Mail** and `outcome: send` after a successful Automation handoff. This is not proof of actual delivery: independently check the receiving mailbox and attachment contents. For `delivery_unknown`, check Apple Mail before considering another send; do not retry automatically.
@@ -90,8 +91,11 @@ Read `Scripts/mcp-tester/exports/last-session.json` after a dogfood run:
 | `summary.ok` | `true` only when ≥1 call and zero failures |
 | `summary.passed` / `failed` / `total` | counts |
 | `calls[].ok` | per-call MCP success (`!isError` and no transport error) |
-| `calls[].tool` / `arguments` / `payload` | what was sent and returned |
+| `calls[].tool` / `elapsedMs` | tool and duration |
+| `calls[].arguments` / `payload` | request and response in explicit payload exports |
 
-`format` is `mailgent-mcp-tester-session/v1`. Chronological `calls` (oldest first).
+`format` is `mailgent-mcp-tester-session/v2`. Chronological `calls` (oldest first).
 
 Scripted await-ask demos stay on `Scripts/tests/await-ask/fake_agent.py`.
+
+For changes to Remember, use synthetic mail with an Ask field. Check the initial prompt, the retry, reuse with Remember selected, and a fresh prompt after expiry. Use **Remember** unchecked for a second case and verify that it does not persist across restart. Check behaviour independently of the session transport verdict.

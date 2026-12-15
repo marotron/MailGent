@@ -30,7 +30,9 @@
       color: var(--ink);
       display: flex;
       flex-direction: column;
-      padding: 22px 16px 14px;
+      /* Extra bottom pad so the Keychain “Always Allow” line stays above Finder’s
+         path bar / chrome when the DMG window clips a few dozen points. */
+      padding: 22px 16px 36px;
       gap: 10px;
       position: relative;
     }

@@ -4,6 +4,121 @@ import Testing
 @testable import MailGent
 
 struct AccessLogFormatTests {
+
+    @Test func expandedThreadPreservesInterleavingInZenAndMonk() {
+        let request = #"{"accountID":"A","placement":"INBOX","id":"42"}"#
+        let calls = [
+            call("initial", .get, at: 1, request: request, response: #"{"askId":"ask","status":"awaiting_user"}"#),
+            call("noise", .status, at: 2),
+            call("decision", .awaitAsk, at: 3, request: #"{"askId":"ask"}"#, response: #"{"outcome":"allow"}"#),
+            call("other-agent", .get, at: 4, agent: "B", request: request),
+            call("read", .get, at: 5, request: request)
+        ]
+        let ids = Set(calls.map(\.id))
+        let group = AccessLogGroup.Key.ask("A", "ask")
+        let expected = ["read", "other-agent", "decision", "noise", "initial"]
+        for mode in [AccessLogMode.zen, .monk] {
+            let collapsed = AccessLogTimeline(entries: calls, visibleIDs: ids, mode: mode, expanded: nil, direction: .down)
+            #expect(collapsed.rows.map(\.id) == ["read", "other-agent", "noise"])
+            #expect(collapsed.focusedRow("decision")?.group?.outcome == .allowed)
+            #expect(collapsed.focusedRow("decision")?.group?.duration == 6)
+            for direction in AccessLogDirection.allCases {
+                let expanded = AccessLogTimeline(entries: calls, visibleIDs: ids, mode: mode, expanded: group, direction: direction)
+                #expect(expanded.rows.map(\.id) == expected)
+                #expect(expanded.rows.first(where: \.isAnchor)?.id == (direction == .down ? "read" : "initial"))
+                #expect(expanded.rows.first { $0.id == "noise" }?.railBelow == true)
+                #expect(expanded.rows.first { $0.id == "noise" }?.group == nil)
+            }
+        }
+        let all = AccessLogTimeline(entries: calls, visibleIDs: ids, mode: .all, expanded: group, direction: .down)
+        #expect(all.rows.map(\.id) == expected)
+        #expect(all.rows.allSatisfy { $0.group == nil })
+    }
+
+    @Test func rowWashOpacityDistinguishesFocusGroupAndPlainRows() {
+        // Focused row always strongest; other members of its group lighter; plain rows clear.
+        #expect(AccessLogRowWash.opacity(isFocused: true, isRelatedGroupMember: true) == 0.18)
+        #expect(AccessLogRowWash.opacity(isFocused: true, isRelatedGroupMember: false) == 0.18)
+        #expect(AccessLogRowWash.opacity(isFocused: false, isRelatedGroupMember: true) == 0.08)
+        #expect(AccessLogRowWash.opacity(isFocused: false, isRelatedGroupMember: false) == 0)
+    }
+
+    @Test func distinctAsksForSameMessageStaySeparate() {
+        let request = #"{"accountID":"A","placement":"INBOX","id":"42"}"#
+        let calls = [
+            call("get-first", .get, at: 1, request: request, response: #"{"askId":"first"}"#),
+            call("wait-first", .awaitAsk, at: 2, request: #"{"askId":"first"}"#),
+            call("get-second", .get, at: 3, request: request, response: #"{"askId":"second"}"#),
+            call("wait-second", .awaitAsk, at: 4, request: #"{"askId":"second"}"#),
+            call("unlinked-read", .get, at: 5, request: request)
+        ]
+        for mode in [AccessLogMode.zen, .monk] {
+            let timeline = AccessLogTimeline(entries: calls, visibleIDs: Set(calls.map(\.id)), mode: mode, expanded: nil, direction: .down)
+            #expect(timeline.rows.count == 3)
+            #expect(Set(timeline.focusedRow("wait-first")?.group?.calls.map(\.id) ?? []) == ["get-first", "wait-first"])
+            #expect(Set(timeline.focusedRow("wait-second")?.group?.calls.map(\.id) ?? []) == ["get-second", "wait-second"])
+            #expect(timeline.focusedRow("unlinked-read")?.group == nil)
+        }
+    }
+
+    @Test func groupedReadsShowRecordedBodyAccess() {
+        let request = #"{"accountID":"A","placement":"INBOX","id":"42"}"#
+        let calls = [
+            call("earlier", .get, at: 1, request: request, response: #"{"bodyAccess":"granted"}"#),
+            call("latest", .get, at: 2, request: request,
+                 response: #"{"bodyAccess":"sanitized","subjectAccess":"granted","attachmentAccess":"granted"}"#)
+        ]
+        let timeline = AccessLogTimeline(entries: calls, visibleIDs: ["earlier", "latest"],
+                                         mode: .zen, expanded: nil, direction: .down)
+        #expect(timeline.rows.first?.group?.outcome?.title == "Body sanitized")
+    }
+
+    @Test func filteredSearchRunsKeepBoundariesAndCountReturnedResults() {
+        let calls = [
+            call("a", .search, at: 1, response: #"{"count":2}"#),
+            call("b", .search, at: 2, response: #"{"count":3}"#),
+            call("separator", .get, at: 3),
+            call("c", .search, at: 4, response: #"{"count":1}"#)
+        ]
+        let timeline = AccessLogTimeline(entries: calls, visibleIDs: ["a", "b", "c"], mode: .zen, expanded: nil, direction: .down)
+        #expect(timeline.rows.map(\.id) == ["c", "b"])
+        #expect(timeline.rows.last?.group?.resultSummary == "5 results")
+    }
+
+    @Test func diagnosticCopyOmitsRecordedMailAndErrorText() {
+        let entry = AuditEntry(
+            kind: .get, agentID: "private agent ID", agentName: "private agent",
+            detail: "private subject", requestSummary: "private request",
+            responseSummary: "private response", outcome: .error("private error")
+        )
+        let copy = AccessLogFormat.diagnosticCopy([entry])
+        #expect(copy.contains("get · Failed"))
+        #expect(!copy.contains("private"))
+    }
+
+    @Test func auditRangesOmitSharedClockComponents() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        func date(_ minute: Int, _ second: Int) throws -> Date {
+            try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 1, minute: minute, second: second)))
+        }
+        let start = try date(40, 10)
+        let finish = try date(40, 12)
+        #expect(AccessLogTime.range(start, finish, now: finish, calendar: calendar) == "10 Dec, 01:40:10 – 12")
+        let earlier = try date(39, 37)
+        let nextMinute = try date(40, 1)
+        #expect(AccessLogTime.range(earlier, nextMinute, now: finish, calendar: calendar) == "10 Dec, 01:39:37 – 40:01")
+    }
+
+    private func call(_ id: String, _ kind: AuditKind, at seconds: TimeInterval,
+                      agent: String = "A", request: String = "", response: String = "") -> AuditEntry {
+        AuditEntry(
+            id: id, kind: kind, agentID: agent, agentName: "Agent",
+            at: Date(timeIntervalSince1970: seconds), finishedAt: Date(timeIntervalSince1970: seconds + 2),
+            requestSummary: request, responseSummary: response
+        )
+    }
+
     @Test func entriesForAgentIncludesOnlySelectedExistingCallsInLogOrder() {
         let entries = [
             AuditEntry(id: "new", kind: .get, agentID: "a", agentName: "Agent"),
@@ -282,6 +397,105 @@ struct AccessLogFormatTests {
             responseSummary: #"{"outcome":"send"}"#
         )
         #expect(AccessLogFormat.shortProposalId(for: entry) == "8E33A48D")
+    }
+
+    @Test func displayDetailStripsAskIdSuffixLeavingStatusWord() {
+        let askID = "A24E7C11-1111-4222-8333-444444444444"
+        #expect(AccessLogFormat.displayDetail("awaiting_user · \(askID)", askId: askID) == "awaiting_user")
+        #expect(AccessLogFormat.displayDetail("allow · \(askID)", askId: askID) == "allow")
+        #expect(AccessLogFormat.displayDetail("expired · \(askID)", askId: askID) == "expired")
+        // Case-insensitive, matching the old proposal-only strip.
+        #expect(AccessLogFormat.displayDetail("block · \(askID)", askId: askID.lowercased()) == "block")
+        // Bare askId (unknown-ask failure rows) becomes empty, not a UUID column.
+        #expect(AccessLogFormat.displayDetail(askID, askId: askID) == "")
+    }
+
+    @Test func displayDetailStripsProposalIdLikeAskId() {
+        let proposalID = "8E33A48D-2222-4333-8444-555555555555"
+        #expect(
+            AccessLogFormat.displayDetail("awaiting_user · \(proposalID)", proposalId: proposalID)
+                == "awaiting_user")
+        #expect(AccessLogFormat.displayDetail(proposalID, proposalId: proposalID) == "")
+        // Subject details on propose rows keep their text: the suffix is
+        // the subject/recipients, not the proposal ID.
+        #expect(
+            AccessLogFormat.displayDetail(
+                "awaiting_user · Hello → a@example.com", proposalId: proposalID)
+                == "awaiting_user · Hello → a@example.com")
+    }
+
+    @Test func displayDetailStripsLeadingAccountIdFromPath() {
+        let accountID = "B24E7C11-1111-4222-8333-444444444444"
+        #expect(
+            AccessLogFormat.displayDetail("\(accountID)/INBOX/42", accountID: accountID)
+                == "INBOX/42")
+        #expect(
+            AccessLogFormat.displayDetail("\(accountID)/INBOX/42/statement.pdf", accountID: accountID)
+                == "INBOX/42/statement.pdf")
+        #expect(
+            AccessLogFormat.displayDetail("\(accountID)/INBOX/42", accountID: accountID.lowercased())
+                == "INBOX/42")
+    }
+
+    @Test func displayDetailLeavesNonIDTextUnchanged() {
+        let askID = "A24E7C11-1111-4222-8333-444444444444"
+        let accountID = "B24E7C11-1111-4222-8333-444444444444"
+        // Search query text, even with a separator, is not an entry ID.
+        #expect(
+            AccessLogFormat.displayDetail(
+                "invoice · flights", askId: askID, proposalId: askID, accountID: accountID)
+                == "invoice · flights")
+        // A suffix that is some other UUID than this entry's ask ID stays.
+        #expect(
+            AccessLogFormat.displayDetail("awaiting_user · \(accountID)", askId: askID)
+                == "awaiting_user · \(accountID)")
+        // Draft-style `<draftID>/<label>` details stay (separate pass).
+        #expect(
+            AccessLogFormat.displayDetail("\(askID)/Receipts", accountID: accountID)
+                == "\(askID)/Receipts")
+        #expect(AccessLogFormat.displayDetail("") == "")
+        #expect(AccessLogFormat.displayDetail("status") == "status")
+    }
+
+    @Test func displayDetailForEntryUsesStoredSummaryIds() {
+        let askID = "A24E7C11-1111-4222-8333-444444444444"
+        let accountID = "B24E7C11-1111-4222-8333-444444444444"
+        let awaiting = AuditEntry(
+            kind: .awaitAsk,
+            agentID: "a",
+            agentName: "Grok Bot",
+            detail: "awaiting_user · \(askID)",
+            requestSummary: #"{"askId":"A24E7C11-1111-4222-8333-444444444444","timeout":25}"#,
+            responseSummary: #"{"status":"awaiting_user","askId":"A24E7C11-1111-4222-8333-444444444444"}"#
+        )
+        #expect(AccessLogFormat.displayDetail(for: awaiting) == "awaiting_user")
+
+        let unknownAsk = AuditEntry(
+            kind: .awaitAsk,
+            agentID: "a",
+            agentName: "Grok Bot",
+            detail: askID,
+            requestSummary: #"{"askId":"A24E7C11-1111-4222-8333-444444444444"}"#
+        )
+        #expect(AccessLogFormat.displayDetail(for: unknownAsk) == "")
+
+        let get = AuditEntry(
+            kind: .get,
+            agentID: "a",
+            agentName: "Grok Bot",
+            detail: "\(accountID)/INBOX/42",
+            requestSummary: #"{"accountID":"B24E7C11-1111-4222-8333-444444444444","placement":"INBOX","id":"42"}"#
+        )
+        #expect(AccessLogFormat.displayDetail(for: get) == "INBOX/42")
+
+        let attachment = AuditEntry(
+            kind: .getAttachment,
+            agentID: "a",
+            agentName: "Grok Bot",
+            detail: "\(accountID)/INBOX/42/statement.pdf",
+            responseSummary: #"{"accountID":"B24E7C11-1111-4222-8333-444444444444","filename":"statement.pdf"}"#
+        )
+        #expect(AccessLogFormat.displayDetail(for: attachment) == "INBOX/42/statement.pdf")
     }
 
     @Test func displaySecretsParsesAllowlistItems() {

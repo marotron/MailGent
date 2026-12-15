@@ -118,7 +118,7 @@ public final class FieldAskDecisionCache: @unchecked Sendable {
             )
             return liveDecision(for: key, now: now)
         case .allAgents:
-            var found: ConditionalAccessDecision?
+            var found: Entry?
             var pruned = false
             for (key, entry) in entries {
                 guard key.accountID == accountID,
@@ -127,8 +127,15 @@ public final class FieldAskDecisionCache: @unchecked Sendable {
                       key.field == field
                 else { continue }
                 if isLive(entry, now: now) {
-                    found = entry.decision
-                    break
+                    if let current = found {
+                        if entry.storedAt > current.storedAt
+                            || (entry.storedAt == current.storedAt && entry.decision == .block) {
+                            found = entry
+                        }
+                    } else {
+                        found = entry
+                    }
+                    continue
                 }
                 entries.removeValue(forKey: key)
                 pruned = true
@@ -136,7 +143,7 @@ public final class FieldAskDecisionCache: @unchecked Sendable {
             if pruned {
                 persistLocked()
             }
-            return found
+            return found?.decision
         }
     }
 
@@ -150,25 +157,42 @@ public final class FieldAskDecisionCache: @unchecked Sendable {
         policy: AskDecisionCachePolicy,
         now: Date = Date()
     ) {
-        let key = Key(
-            agentID: agentID,
-            accountID: accountID,
-            placement: placement,
-            messageID: messageID,
-            field: field
+        store(
+            decision, agentID: agentID, accountID: accountID, placement: placement,
+            messageID: messageID, fields: [field], policy: policy, now: now
         )
-        let expiresAt = policy.ttlSeconds.map { now.addingTimeInterval($0) }
-        lock.lock()
-        entries[key] = Entry(
+    }
+
+    public func store(
+        _ decision: ConditionalAccessDecision,
+        agentID: String,
+        accountID: String,
+        placement: String,
+        messageID: String,
+        fields: [String],
+        policy: AskDecisionCachePolicy,
+        now: Date = Date()
+    ) {
+        guard policy.enabled, !fields.isEmpty else { return }
+        let entry = Entry(
             decision: decision,
             storedAt: now,
-            expiresAt: expiresAt,
+            expiresAt: policy.ttlSeconds.map { now.addingTimeInterval($0) },
             persistAcrossLaunches: policy.persistAcrossLaunches
         )
-        if policy.persistAcrossLaunches {
-            persistLocked()
+        lock.withLock {
+            var needsPersist = policy.persistAcrossLaunches
+            for field in fields {
+                let key = Key(
+                    agentID: agentID, accountID: accountID, placement: placement,
+                    messageID: messageID, field: field
+                )
+                if entries.updateValue(entry, forKey: key)?.persistAcrossLaunches == true {
+                    needsPersist = true
+                }
+            }
+            if needsPersist { persistLocked() }
         }
-        lock.unlock()
     }
 
     public func removeAll(forAgentID agentID: String) {
@@ -264,7 +288,7 @@ public final class FieldAskDecisionCache: @unchecked Sendable {
                 withIntermediateDirectories: true
             )
             let data = try Self.encoder().encode(document)
-            try data.write(to: fileURL, options: .atomic)
+            try OwnerOnlyFile.write(data, to: fileURL)
         } catch {
             // Keep in-memory map; disk is best-effort.
         }

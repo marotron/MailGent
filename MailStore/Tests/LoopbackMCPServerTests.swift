@@ -21,6 +21,19 @@ struct LoopbackMCPServerTests {
         #expect(response.body.contains("unauthorized"))
     }
 
+    @Test func originHeaderIsRejectedEvenWithAValidBearer() async throws {
+        let env = try LoopbackFixture()
+        defer { env.remove() }
+
+        let response = await env.server.handle(LoopbackMCPRequest(
+            method: "POST", path: "/mcp",
+            headers: ["oRiGiN": "https://example.invalid", "Authorization": "Bearer \(env.credential)"],
+            body: Self.toolCallJSON(name: "search", arguments: ["query": "invoice"])
+        ))
+        #expect(response.status == 403)
+        #expect(!env.audit.entries().contains { $0.kind == .search })
+    }
+
     @Test func authenticatedSearchReturnsHits() async throws {
         let env = try LoopbackFixture()
         defer { env.remove() }
@@ -2754,7 +2767,7 @@ struct LoopbackMCPServerTests {
             ))
         }
 
-        let arguments: [String: Any] = ["body": "draft", "attachments": ["sample.txt"]]
+        let arguments: [String: Any] = ["body": "draft", "attachments": [source.path]]
         let denied = try await call("create_draft", arguments, credential: env.credential)
         #expect(denied.body.contains("isError"))
         let agent = try env.pairing.authenticate(credential: env.credential)
@@ -2769,6 +2782,8 @@ struct LoopbackMCPServerTests {
         #expect(metadata.first?["byteCount"] as? Int == 5)
         #expect(metadata.first?["sha256"] is String)
         #expect(metadata.first?["stagedPath"] == nil)
+        let auditEntry = try #require(env.audit.entries().first { $0.kind == .createDraft })
+        #expect(auditEntry.requestSummary.contains("[redacted]"))
         #expect(!env.audit.entries().contains { $0.requestSummary.contains(root.path) })
 
         try Data("second".utf8).write(to: source)

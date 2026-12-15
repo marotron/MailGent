@@ -681,6 +681,7 @@ struct AgentReadAPITests {
                 attachmentContentMode: .ask
             ),
             allowConditionalAccessPrompts: true,
+            remember: true,
             conditionalAccessPrompter: { _ in .allow }
         )
         defer { env.remove() }
@@ -758,6 +759,7 @@ struct AgentReadAPITests {
                 attachmentContentMode: .ask
             ),
             allowConditionalAccessPrompts: true,
+            remember: true,
             conditionalAccessPrompter: { _ in .block }
         )
         defer { env.remove() }
@@ -782,7 +784,8 @@ struct AgentReadAPITests {
         #expect(result.note?.contains("enable Attachment Content on the grant") != true)
     }
 
-    @Test func getAttachmentReusesAskContentAllowForSecondFile() async throws {
+    @Test(arguments: [true, false])
+    func getAttachmentReusesPriorGetOnlyWhenRemembered(remember: Bool) async throws {
         final class PromptCounter: @unchecked Sendable {
             var count = 0
         }
@@ -801,6 +804,7 @@ struct AgentReadAPITests {
             ),
             extraJPEGAttachment: jpegBytes,
             allowConditionalAccessPrompts: true,
+            remember: remember,
             conditionalAccessPrompter: { context in
                 counter.count += 1
                 #expect(context.requestedFields.contains("Attachment content"))
@@ -835,7 +839,7 @@ struct AgentReadAPITests {
         #expect(jpeg.attachmentContentAccess == .granted)
         #expect(try Data(contentsOf: URL(fileURLWithPath: try #require(pdf.path))) == env.pdfBytes)
         #expect(try Data(contentsOf: URL(fileURLWithPath: try #require(jpeg.path))) == jpegBytes)
-        #expect(counter.count == 1)
+        #expect(counter.count == (remember ? 1 : 3))
     }
 
     @Test func getTreatsAskBodyAsOffWhenConditionalDisabled() async throws {
@@ -2384,6 +2388,7 @@ private struct AttachmentReadFixture {
         oversizedMetadata: Bool = false,
         extraJPEGAttachment: Data? = nil,
         allowConditionalAccessPrompts: Bool = false,
+        remember: Bool = false,
         conditionalAccessPrompter: (@Sendable (ConditionalAccessPromptContext) async -> ConditionalAccessPromptOutcome)? = nil
     ) throws {
         root = try FixtureTree()
@@ -2482,6 +2487,7 @@ private struct AttachmentReadFixture {
             grants: grants,
             rules: RuleStore(),
             allowConditionalAccessPrompts: allowConditionalAccessPrompts,
+            askDecisionCachePolicy: AskDecisionCachePolicy(enabled: remember),
             conditionalAccessPrompter: conditionalAccessPrompter
         )
     }

@@ -163,7 +163,7 @@ final class Renderer: NSObject, WKNavigationDelegate {
               stderr
             )
             fputs(
-              "Set dmg.sh WIN_W=\(Int(logicalW)) WIN_H=\(Int(logicalH) + 28)\n",
+              "Set dmg.sh WIN_W=\(Int(logicalW)) WIN_H=\(Int(logicalH) + 28) (title chrome; PATHBAR_H added separately in dmg.sh)\n",
               stderr
             )
             self.finish(code: 0)

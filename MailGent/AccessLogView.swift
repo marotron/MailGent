@@ -7,25 +7,58 @@ struct AccessLogView: View {
     var initialSelection: String?
 
     @State private var selectedID: String?
+    @State private var mode = AccessLogMode.all
+    @State private var direction = AccessLogDirection.down
+    @State private var expandedGroup: AccessLogGroup.Key?
+    @State private var showOrder = false
+    @State private var includePayloads = false
+    @State private var pendingCopy: String?
     @State private var isSelectingForAgent = false
     @State private var selectedForAgent: Set<String> = []
     @State private var copyStatus = ""
+    @FocusState private var listFocused: Bool
     @State private var agentFilter = AgentFilter.all
     @State private var kindFilter = KindFilter.all
     @State private var timeFilter = TimeFilter.all
     @State private var wordQuery = ""
+    @State private var timelineCache = TimelineCacheBox()
 
     var body: some View {
+        // One entries snapshot per pass; the cache reuses filtered/timeline
+        // across selection-only updates (clicks, arrow keys) instead of
+        // rebuilding and re-parsing every entry's JSON on each body pass.
+        let entries = self.entries
+        let snapshot = timelineCache.snapshot(
+            key: TimelineCacheBox.Key(
+                revision: session.agents.auditRevision,
+                hourBucket: Int(Date().timeIntervalSince1970) / 3600,
+                agentFilter: agentFilter, kindFilter: kindFilter,
+                timeFilter: timeFilter, query: wordQuery,
+                mode: mode, expanded: expandedGroup, direction: direction
+            ),
+            entries: entries,
+            matches: { entry in
+                agentFilter.matches(entry.agentName)
+                    && kindFilter.matches(entry.kind)
+                    && timeFilter.contains(entry.at, now: Date())
+                    && AccessLogFormat.matchesWords(
+                        wordQuery, in: AccessLogFormat.searchTexts(entry))
+            },
+            stored: { (storedCount, storedBytes, storedBytesLabel) }
+        )
+        let timeline = snapshot.timeline
+        let focused = timeline.focusedRow(selectedID)
         VStack(spacing: 0) {
-            filterBar
-            if isLargeStore {
-                largeStoreBanner
+            filterBar(snapshot: snapshot, totalCount: entries.count)
+            viewBar
+            if snapshot.isLargeStore {
+                largeStoreBanner(snapshot: snapshot)
             }
             Divider()
             HSplitView {
-                logList
-                    .frame(minWidth: 280, idealWidth: 320, maxHeight: .infinity)
-                detailPane
+                logList(timeline, focused: focused, hasEntries: !entries.isEmpty)
+                    .frame(minWidth: 410, idealWidth: 680, maxHeight: .infinity)
+                detailPane(focused)
                     .frame(minWidth: 360, maxHeight: .infinity)
             }
         }
@@ -37,6 +70,17 @@ struct AccessLogView: View {
         .onChange(of: kindFilter) { _, _ in reconcileSelection() }
         .onChange(of: timeFilter) { _, _ in reconcileSelection() }
         .onChange(of: wordQuery) { _, _ in reconcileSelection() }
+        .confirmationDialog("Copy recorded data?", isPresented: Binding(
+            get: { pendingCopy != nil },
+            set: { if !$0 { pendingCopy = nil } }
+        )) {
+            Button("Copy Recorded Data") {
+                if let pendingCopy { writeToClipboard(pendingCopy) }
+                pendingCopy = nil
+            }
+        } message: {
+            Text("Recorded requests and responses can include private mail, addresses and identifiers.")
+        }
     }
 
     private var entries: [AuditEntry] {
@@ -71,23 +115,18 @@ struct AccessLogView: View {
         }
     }
 
-    private var selectedEntry: AuditEntry? {
-        filtered.first { $0.id == selectedID }
-    }
-
     private var entriesForAgent: [AuditEntry] {
         AccessLogFormat.entriesForAgent(entries, selectedIDs: selectedForAgent)
     }
 
-    private var isLargeStore: Bool {
-        AccessLogFormat.isLargeStore(count: storedCount, bytes: storedBytes)
-    }
-
-    private var filterBar: some View {
-        HStack(spacing: 10) {
+    private func filterBar(snapshot: TimelineCacheBox.Snapshot, totalCount: Int) -> some View {
+        let countLabel = snapshot.filteredCount == totalCount
+            ? "\(snapshot.storedCount) · \(snapshot.storedLabel)"
+            : "\(snapshot.filteredCount) of \(snapshot.storedCount) · \(snapshot.storedLabel)"
+        return HStack(spacing: 10) {
             Picker("Agent", selection: $agentFilter) {
                 Text("All agents").tag(AgentFilter.all)
-                ForEach(agentNames, id: \.self) { name in
+                ForEach(snapshot.agentNames, id: \.self) { name in
                     Text(name).tag(AgentFilter.named(name))
                 }
             }
@@ -95,7 +134,7 @@ struct AccessLogView: View {
 
             Picker("Type", selection: $kindFilter) {
                 Text("All types").tag(KindFilter.all)
-                ForEach(presentKinds, id: \.self) { kind in
+                ForEach(snapshot.kinds, id: \.self) { kind in
                     Text(kind.badgeTitle).tag(KindFilter.kind(kind))
                 }
             }
@@ -117,33 +156,9 @@ struct AccessLogView: View {
 
             Text(countLabel)
                 .font(.caption)
-                .foregroundStyle(isLargeStore ? Color.orange : Color.secondary)
-                .help("Full stored log: \(storedCount) entries, \(storedBytesLabel)")
+                .foregroundStyle(snapshot.isLargeStore ? Color.orange : Color.secondary)
+                .help("Full stored log: \(snapshot.storedCount) entries, \(snapshot.storedLabel)")
 
-            if isSelectingForAgent {
-                Text("\(selectedForAgent.count) selected")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-                Button("Copy for Agent", action: copyForAgent)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(selectedForAgent.isEmpty)
-                    .help("Copy recorded requests and responses, which may contain private mail.")
-                Button("Clear") {
-                    selectedForAgent.removeAll()
-                    copyStatus = ""
-                }
-                .disabled(selectedForAgent.isEmpty)
-                Button("Cancel") {
-                    isSelectingForAgent = false
-                    selectedForAgent.removeAll()
-                    copyStatus = ""
-                }
-            } else {
-                Button("Select for Agent") {
-                    isSelectingForAgent = true
-                }
-            }
         }
         .controlSize(.small)
         .pickerStyle(.menu)
@@ -151,14 +166,94 @@ struct AccessLogView: View {
         .padding(.vertical, 8)
     }
 
-    private var largeStoreBanner: some View {
+    private var viewBar: some View {
+        HStack(spacing: 10) {
+            Text("View mode")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            AccessLogModeSegmentTrack {
+                ForEach(AccessLogMode.allCases, id: \.self) { option in
+                    Button {
+                        mode = option
+                    } label: {
+                        HStack(spacing: 4) {
+                            if option != .all {
+                                AccessLogModeIcon(mode: option)
+                                    .frame(width: 12, height: 12)
+                                    .accessibilityHidden(true)
+                            }
+                            Text(option.rawValue)
+                        }
+                        .font(.system(size: 10, weight: mode == option ? .semibold : .regular))
+                        .foregroundStyle(mode == option ? Color.primary : Color.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .frame(minHeight: SecondaryActionButton.controlHeight - 2)
+                        .background {
+                            if mode == option {
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(Color(nsColor: .controlColor))
+                                    .shadow(color: .black.opacity(0.10), radius: 1, y: 0.5)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(mode == option ? .isSelected : [])
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("View mode")
+            if mode != .all {
+                Menu {
+                    Picker("Expand", selection: $direction) {
+                        ForEach(AccessLogDirection.allCases, id: \.self) { option in
+                            Label(option.rawValue, systemImage: option == .up ? "arrow.up" : "arrow.down")
+                                .tag(option)
+                        }
+                    }
+                    Toggle(isOn: $showOrder) {
+                        Label("Call order", systemImage: "list.number")
+                    }
+                } label: {
+                    Label("Group options", systemImage: "ellipsis.circle")
+                        .labelStyle(.iconOnly)
+                }
+                .help("Group expansion direction and call order")
+                .onChange(of: direction) { _, _ in expandedGroup = nil }
+            }
+            Spacer()
+            if isSelectingForAgent {
+                Text("\(selectedForAgent.count) selected").foregroundStyle(.secondary)
+                Button("Clear") {
+                    selectedForAgent.removeAll()
+                    copyStatus = ""
+                }.disabled(selectedForAgent.isEmpty)
+                Button("Done") {
+                    isSelectingForAgent = false
+                    selectedForAgent.removeAll()
+                    copyStatus = ""
+                }
+                Button("Copy for Agent", action: copyForAgent)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(selectedForAgent.isEmpty)
+            } else {
+                Button("Select for Agent") { isSelectingForAgent = true }
+            }
+        }
+        .font(.caption)
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+
+    private func largeStoreBanner(snapshot: TimelineCacheBox.Snapshot) -> some View {
         Button {
             DetachedWindowHost.shared.showSettings(session: session)
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
-                Text("Stored log is large — \(storedCount) entries, \(storedBytesLabel). Delete entries in Settings.")
+                Text("Stored log is large — \(snapshot.storedCount) entries, \(snapshot.storedLabel). Delete entries in Settings.")
                     .font(.caption)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -175,66 +270,171 @@ struct AccessLogView: View {
         .accessibilityLabel("Large log. Open Settings to delete entries.")
     }
 
-    private var countLabel: String {
-        let stored = "\(storedCount) · \(storedBytesLabel)"
-        if filtered.count == entries.count {
-            return stored
-        }
-        return "\(filtered.count) of \(stored)"
-    }
-
-    private var logList: some View {
+    private func logList(_ timeline: AccessLogTimeline, focused: AccessLogTimeline.Row?,
+                         hasEntries: Bool) -> some View {
         Group {
-            if filtered.isEmpty {
+            if timeline.rows.isEmpty {
                 ContentUnavailableView(
-                    entries.isEmpty ? "No agent calls yet" : "No matching calls",
+                    hasEntries ? "No matching calls" : "No agent calls yet",
                     systemImage: "list.bullet.rectangle",
-                    description: Text(
-                        entries.isEmpty
-                            ? "Paired agent tool calls show up here."
-                            : "Try another agent, type, time range, or search."
-                    )
+                    description: Text(hasEntries
+                        ? "Try another agent, type, time range, or search."
+                        : "Paired agent tool calls show up here.")
                 )
             } else {
-                List(filtered, selection: $selectedID) { entry in
-                    HStack(spacing: 6) {
-                        if isSelectingForAgent {
-                            Toggle(
-                                "Select \(entry.kind.badgeTitle) for agent",
-                                isOn: Binding(
-                                    get: { selectedForAgent.contains(entry.id) },
-                                    set: { isSelected in
-                                        setSelectedForAgent(entry.id, isSelected: isSelected)
-                                    }
-                                )
+                ScrollViewReader { proxy in
+                    List {
+                        ForEach(timeline.rows) { row in
+                            let isFocused = row.id == focused?.id
+                            let related = isFocused || (row.group != nil && row.group?.id == focused?.group?.id)
+                            let dimmed = mode == .monk && focused != nil && !related && selectionCount(row) == 0
+                            let washOpacity = AccessLogRowWash.opacity(
+                                isFocused: isFocused,
+                                isRelatedGroupMember: related && row.group != nil
                             )
-                            .labelsHidden()
-                            .toggleStyle(.checkbox)
-                        }
-                        AccessLogRow(entry: entry)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                selectedID = entry.id
-                                if isSelectingForAgent {
-                                    setSelectedForAgent(
-                                        entry.id,
-                                        isSelected: !selectedForAgent.contains(entry.id)
-                                    )
+                            let wash = Color.accentColor.opacity(washOpacity)
+                            let halo: Color = washOpacity > 0 ? wash : Color(nsColor: .textBackgroundColor)
+                            HStack(spacing: 5) {
+                                AccessLogLane(
+                                    row: row, showOrder: showOrder, selecting: isSelectingForAgent,
+                                    selectionCount: selectionCount(row), focused: related, halo: halo,
+                                    showsBranchLane: mode != .all, dimmed: dimmed,
+                                    railDimmed: mode == .monk && focused?.group?.id != expandedGroup
+                                ) {
+                                    selectedID = row.id
+                                    listFocused = true
+                                    if isSelectingForAgent {
+                                        toggleForAgent(row.isSummary ? row.group?.calls ?? [row.call] : [row.call])
+                                    } else if let group = row.group {
+                                        expandedGroup = row.expanded ? nil : group.id
+                                    }
                                 }
+                                Group {
+                                    if row.isSummary, let group = row.group {
+                                        AccessLogGroupRow(
+                                            group: group, accounts: session.scanCatalog,
+                                            focused: isFocused, halo: halo
+                                        )
+                                    } else {
+                                        AccessLogRow(entry: row.call, accounts: session.scanCatalog, focused: isFocused)
+                                    }
+                                }
+                                .opacity(dimmed ? 0.48 : 1)
                             }
+                            .padding(.horizontal, 4)
+                            .frame(height: 30)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                            .onTapGesture { activateRow(row) }
+                            .id(row.id)
+                            .accessibilityAddTraits(isFocused ? .isSelected : [])
+                            .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(
+                                ZStack(alignment: .leading) {
+                                    wash
+                                    Rectangle()
+                                        .fill(isFocused ? Color.accentColor : Color.clear)
+                                        .frame(width: isFocused ? 3 : 0)
+                                }
+                            )
+                        }
                     }
-                    .tag(entry.id)
+                    .listStyle(.plain)
+                    .environment(\.defaultMinListRowHeight, 30)
+                    .focusable()
+                    .focused($listFocused)
+                    .focusEffectDisabled()
+                    .onAppear { listFocused = true }
+                    .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .return]) { press in
+                        if press.key == .upArrow {
+                            return moveFocus(by: -1, in: timeline, focused: focused, proxy: proxy)
+                        }
+                        if press.key == .downArrow {
+                            return moveFocus(by: 1, in: timeline, focused: focused, proxy: proxy)
+                        }
+                        if press.key == .rightArrow {
+                            return setFocusedGroupExpanded(true, in: timeline, focused: focused)
+                        }
+                        if press.key == .leftArrow {
+                            return setFocusedGroupExpanded(false, in: timeline, focused: focused)
+                        }
+                        if press.key == .return {
+                            return toggleFocusedGroup(in: timeline, focused: focused)
+                        }
+                        return .ignored
+                    }
                 }
-                .listStyle(.sidebar)
             }
         }
     }
 
+    private func activateRow(_ row: AccessLogTimeline.Row) {
+        selectedID = row.id
+        listFocused = true
+        if isSelectingForAgent {
+            toggleForAgent(row.isSummary ? row.group?.calls ?? [row.call] : [row.call])
+        }
+    }
+
+    private func moveFocus(by delta: Int, in timeline: AccessLogTimeline,
+                           focused: AccessLogTimeline.Row?, proxy: ScrollViewProxy) -> KeyPress.Result {
+        guard !timeline.rows.isEmpty else { return .ignored }
+        let ids = timeline.rows.map(\.id)
+        let next: Int
+        if let current = focused.flatMap({ ids.firstIndex(of: $0.id) }) {
+            next = min(max(current + delta, 0), ids.count - 1)
+        } else {
+            next = delta > 0 ? 0 : ids.count - 1
+        }
+        selectedID = ids[next]
+        listFocused = true
+        // No animation: repeated arrow presses should track instantly,
+        // not chase a 0.35s scroll tween.
+        proxy.scrollTo(ids[next], anchor: .center)
+        return .handled
+    }
+
+    private func setFocusedGroupExpanded(_ expand: Bool, in timeline: AccessLogTimeline,
+                                         focused: AccessLogTimeline.Row?) -> KeyPress.Result {
+        guard let focused, let group = focused.group else { return .ignored }
+        if isSelectingForAgent {
+            toggleForAgent(focused.isSummary ? group.calls : [focused.call])
+            return .handled
+        }
+        let newValue: AccessLogGroup.Key? = expand ? group.id : nil
+        guard expandedGroup != newValue else { return .ignored }
+        expandedGroup = newValue
+        return .handled
+    }
+
+    private func toggleFocusedGroup(in timeline: AccessLogTimeline,
+                                    focused: AccessLogTimeline.Row?) -> KeyPress.Result {
+        guard let focused, let group = focused.group else { return .ignored }
+        if isSelectingForAgent {
+            toggleForAgent(focused.isSummary ? group.calls : [focused.call])
+            return .handled
+        }
+        expandedGroup = focused.expanded ? nil : group.id
+        return .handled
+    }
+
     @ViewBuilder
-    private var detailPane: some View {
+    private func detailPane(_ row: AccessLogTimeline.Row?) -> some View {
         VStack(spacing: 0) {
-            if let entry = selectedEntry {
-                AccessLogDetail(session: session, entry: entry)
+            if let row, row.isSummary, let group = row.group {
+                groupDetail(group)
+            } else if let row {
+                HStack {
+                    Spacer()
+                    Button("Copy Request") { pendingCopy = row.call.requestSummary }
+                        .disabled(row.call.requestSummary.isEmpty)
+                    Button("Copy Response") { pendingCopy = row.call.responseSummary }
+                        .disabled(row.call.responseSummary.isEmpty)
+                }
+                .controlSize(.small)
+                .padding(8)
+                AccessLogDetail(session: session, entry: row.call)
             } else {
                 ContentUnavailableView(
                     "Select a request",
@@ -243,33 +443,83 @@ struct AccessLogView: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if isSelectingForAgent {
+            if isSelectingForAgent || !copyStatus.isEmpty {
                 copyPreview
             }
         }
     }
 
+    private func groupDetail(_ group: AccessLogGroup) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(group.title).font(.headline)
+                Text(group.reason).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(AccessLogTime.range(group.start, group.end))
+                    .font(.caption.monospacedDigit())
+                Text("\(group.calls.count) calls · \(group.calls[0].agentName) · \(AccessLogFormat.compactDuration(seconds: group.duration) ?? "—") total call time")
+                    .foregroundStyle(.secondary)
+                if group.isRepeated { Text(group.resultSummary) }
+                if let outcome = group.outcome { AccessLogOutcomePill(outcome: outcome) }
+                let allSelected = group.calls.allSatisfy { selectedForAgent.contains($0.id) }
+                Button(allSelected ? "Deselect Group" : "Select All \(group.calls.count) Calls") {
+                    isSelectingForAgent = true
+                    toggleForAgent(group.calls)
+                }
+                DisclosureGroup("Calls in this group") {
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(group.calls) { call in
+                            Button {
+                                expandedGroup = group.id
+                                selectedID = call.id
+                            } label: {
+                                Label {
+                                    Text("\(call.kind.badgeTitle) · \(AccessLogTime.timestamp(call.at))")
+                                } icon: {
+                                    Image(systemName: call.kind.systemImage)
+                                }
+                            }.buttonStyle(.link)
+                        }
+                    }
+                    .padding(.top, 6)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var previewText: String {
+        includePayloads ? AccessLogFormat.copyForAgent(entriesForAgent) : AccessLogFormat.diagnosticCopy(entriesForAgent)
+    }
+
     private var copyPreview: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Copied data may contain private mail. Recorded values may be incomplete or altered.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if !selectedForAgent.isEmpty {
+            if isSelectingForAgent {
                 let hiddenCount = selectedForAgent.subtracting(Set(filtered.map(\.id))).count
                 Text("Copy preview · \(selectedForAgent.count) selected\(hiddenCount > 0 ? " · \(hiddenCount) hidden by filter" : "")")
                     .font(.caption.weight(.semibold))
-                ScrollView {
-                    Text(AccessLogFormat.copyForAgent(entriesForAgent))
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                Picker("Copy format", selection: $includePayloads) {
+                    Text("Diagnostic Summary").tag(false)
+                    Text("Recorded Data").tag(true)
                 }
-                .frame(maxHeight: 120)
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                if includePayloads {
+                    Text("Recorded requests and responses can contain private mail.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if !selectedForAgent.isEmpty {
+                    ScrollView {
+                        Text(previewText)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 120)
+                }
             }
             if !copyStatus.isEmpty {
-                Text(copyStatus)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text(copyStatus).font(.caption).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -277,25 +527,32 @@ struct AccessLogView: View {
         .background(.bar)
     }
 
-    private func setSelectedForAgent(_ id: String, isSelected: Bool) {
-        if isSelected {
-            selectedForAgent.insert(id)
-        } else {
-            selectedForAgent.remove(id)
+    private func selectionCount(_ row: AccessLogTimeline.Row) -> Int {
+        if row.isSummary, let group = row.group {
+            return group.calls.count { selectedForAgent.contains($0.id) }
         }
+        return selectedForAgent.contains(row.id) ? 1 : 0
+    }
+
+    private func toggleForAgent(_ calls: [AuditEntry]) {
+        let ids = Set(calls.map(\.id))
+        if ids.isSubset(of: selectedForAgent) { selectedForAgent.subtract(ids) }
+        else { selectedForAgent.formUnion(ids) }
         copyStatus = ""
     }
 
     private func copyForAgent() {
-        let selected = entriesForAgent
-        guard !selected.isEmpty else { return }
+        guard !entriesForAgent.isEmpty else { return }
+        if includePayloads { pendingCopy = previewText }
+        else { writeToClipboard(previewText) }
+    }
+
+    private func writeToClipboard(_ text: String) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        if pasteboard.setString(AccessLogFormat.copyForAgent(selected), forType: .string) {
-            copyStatus = "Copied \(selected.count) recorded calls."
-        } else {
-            copyStatus = "Clipboard unavailable. Select the preview text to copy."
-        }
+        copyStatus = pasteboard.setString(text, forType: .string)
+            ? "Copied to clipboard."
+            : "Clipboard unavailable. Select the preview text to copy."
     }
 
     private func applyInitialSelection() {
@@ -318,6 +575,59 @@ struct AccessLogView: View {
         }
         if let selectedID, filtered.contains(where: { $0.id == selectedID }) { return }
         self.selectedID = filtered.first?.id
+    }
+
+    /// Memoizes the filtered list + timeline for one audit revision and
+    /// filter set. Selection-only body passes (clicks, arrow keys, hover
+    /// in children) reuse the snapshot instead of re-running the filter,
+    /// the timeline sort, and per-entry JSON parsing over the whole log.
+    private final class TimelineCacheBox {
+        struct Key: Equatable {
+            var revision: Int
+            var hourBucket: Int
+            var agentFilter: AgentFilter
+            var kindFilter: KindFilter
+            var timeFilter: TimeFilter
+            var query: String
+            var mode: AccessLogMode
+            var expanded: AccessLogGroup.Key?
+            var direction: AccessLogDirection
+        }
+
+        struct Snapshot {
+            var timeline: AccessLogTimeline
+            var filteredCount: Int
+            var agentNames: [String]
+            var kinds: [AuditKind]
+            var storedCount: Int
+            var storedLabel: String
+            var isLargeStore: Bool
+        }
+
+        private var key: Key?
+        private var snapshot: Snapshot?
+
+        func snapshot(key: Key, entries: [AuditEntry],
+                      matches: (AuditEntry) -> Bool,
+                      stored: () -> (count: Int, bytes: Int, label: String)) -> Snapshot {
+            if self.key == key, let snapshot { return snapshot }
+            let filtered = entries.filter(matches)
+            let storedValues = stored()
+            let built = Snapshot(
+                timeline: AccessLogTimeline(
+                    entries: entries, visibleIDs: Set(filtered.map(\.id)),
+                    mode: key.mode, expanded: key.expanded, direction: key.direction),
+                filteredCount: filtered.count,
+                agentNames: Array(Set(entries.map(\.agentName))).sorted(),
+                kinds: Array(Set(entries.map(\.kind))).sorted { $0.badgeTitle < $1.badgeTitle },
+                storedCount: storedValues.count,
+                storedLabel: storedValues.label,
+                isLargeStore: AccessLogFormat.isLargeStore(
+                    count: storedValues.count, bytes: storedValues.bytes))
+            self.key = key
+            snapshot = built
+            return built
+        }
     }
 
     private enum KindFilter: Hashable {
@@ -374,79 +684,90 @@ struct AccessLogView: View {
 
 private struct AccessLogRow: View {
     let entry: AuditEntry
+    let accounts: [DetectedAccount]
+    var focused = false
 
     var body: some View {
-        HStack(alignment: .center, spacing: 6) {
-            AuditOutcomeIcon(
-                outcome: entry.outcome,
-                emptySuccess: AccessLogFormat.isEmptySuccess(entry)
-            )
-                .imageScale(.small)
+        // Resolve each value once: request/response and the badge counts
+        // parse or scan the entry, and the accessibility label reuses the
+        // same locals instead of recomputing every computed property.
+        let request = requestValue
+        let response = responseShort
+        let outcome: AccessLogBadge? = entry.kind == .pair
+            ? (entry.outcome == .ok ? .paired : .failed)
+            : AccessLogBadge.ask(entry)
+        let allowedLive = askAllowedLiveCount
+        let allowedRemembered = askAllowedRememberedCount
+        let blockedLive = askBlockedLiveCount
+        let blockedRemembered = askBlockedRememberedCount
+        let leak = leakHitCount
+        let pass = passHitCount
+        let block = blockHitCount
+        let label = accessibilityText(
+            request: request, response: response,
+            allowedLive: allowedLive, allowedRemembered: allowedRemembered,
+            blockedLive: blockedLive, blockedRemembered: blockedRemembered,
+            leak: leak, pass: pass, block: block)
+        return HStack(alignment: .center, spacing: 6) {
+            AgentGlyph(name: entry.agentName, size: 13)
             AuditKindBadge(kind: entry.kind, compact: true)
                 .fixedSize()
-            AgentGlyph(name: entry.agentName, size: 13)
-            if let proposalChip = proposalIdChip {
-                Text(proposalChip)
-                    .font(.system(size: 9, weight: .semibold).monospaced())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Color.secondary.opacity(0.12), in: Capsule())
-                    .fixedSize()
-            }
-            if !requestValue.isEmpty {
-                Text(requestValue)
+            AccessLogIdentifiers(entries: [entry], accounts: accounts)
+            if !request.isEmpty {
+                Text(request)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            Text("→")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
-                .layoutPriority(1)
-            Text(responseShort)
-                .font(.caption)
-                .foregroundStyle(responseStyle)
-                .lineLimit(1)
-                .layoutPriority(1)
-            Spacer(minLength: 8)
-            if askAllowedLiveCount > 0 {
-                AccessLogConditionalAskBadge(outcome: .allowed, count: askAllowedLiveCount)
+            if let outcome {
+                AccessLogOutcomePill(outcome: outcome)
+            } else {
+                if !request.isEmpty {
+                    Image(systemName: "arrow.right").font(.caption2).foregroundStyle(.tertiary)
+                }
+                Text(response)
+                    .font(.caption)
+                    .foregroundStyle(responseStyle)
+                    .lineLimit(1)
+                    .layoutPriority(1)
             }
-            if askAllowedRememberedCount > 0 {
+            Spacer(minLength: 8)
+            if allowedLive > 0 {
+                AccessLogConditionalAskBadge(outcome: .allowed, count: allowedLive)
+            }
+            if allowedRemembered > 0 {
                 AccessLogConditionalAskBadge(
                     outcome: .allowed,
-                    count: askAllowedRememberedCount,
+                    count: allowedRemembered,
                     remembered: true
                 )
             }
-            if askBlockedLiveCount > 0 {
-                AccessLogConditionalAskBadge(outcome: .blocked, count: askBlockedLiveCount)
+            if blockedLive > 0 {
+                AccessLogConditionalAskBadge(outcome: .blocked, count: blockedLive)
             }
-            if askBlockedRememberedCount > 0 {
+            if blockedRemembered > 0 {
                 AccessLogConditionalAskBadge(
                     outcome: .blocked,
-                    count: askBlockedRememberedCount,
+                    count: blockedRemembered,
                     remembered: true
                 )
             }
-            if leakHitCount > 0 {
-                AccessLogLeakHitBadge(count: leakHitCount, compact: true)
+            if leak > 0 {
+                AccessLogLeakHitBadge(count: leak, compact: true)
             }
-            if passHitCount > 0 {
-                AccessLogRuleHitBadge(polarity: .pass, count: passHitCount)
+            if pass > 0 {
+                AccessLogRuleHitBadge(polarity: .pass, count: pass)
             }
-            if blockHitCount > 0 {
-                AccessLogRuleHitBadge(polarity: .block, count: blockHitCount)
+            if block > 0 {
+                AccessLogRuleHitBadge(polarity: .block, count: block)
             }
-            Text(timeLabel)
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .layoutPriority(1)
+            AccessLogTiming(label: AccessLogTime.timestamp(entry.at), duration: entry.duration)
+                .layoutPriority(2)
         }
+        .fontWeight(focused ? .semibold : .regular)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityText)
+        .accessibilityLabel(label)
     }
 
     private var askAllowedLiveCount: Int {
@@ -478,17 +799,10 @@ private struct AccessLogRow: View {
     }
 
     private var requestValue: String {
-        if !entry.detail.isEmpty { return entry.detail }
-        return entry.requestSummary
-    }
-
-    private var proposalIdChip: String? {
-        switch entry.kind {
-        case .proposeSend, .awaitProposeSend:
-            return AccessLogFormat.shortProposalId(for: entry)
-        default:
-            return nil
+        if !entry.detail.isEmpty {
+            return AccessLogFormat.displayDetail(for: entry)
         }
+        return entry.requestSummary
     }
 
     private var responseShort: String {
@@ -496,7 +810,14 @@ private struct AccessLogRow: View {
         case .ok:
             let summary = entry.responseSummary.trimmingCharacters(in: .whitespacesAndNewlines)
             if summary.isEmpty { return "ok" }
-            return AccessLogFormat.compactResponse(summary)
+            let compact = AccessLogFormat.compactResponse(summary)
+            if [.proposeSend, .awaitProposeSend].contains(entry.kind),
+               let proposalID = AccessLogFormat.jsonString(summary, key: "proposalId"),
+               !proposalID.isEmpty {
+                let suffix = " · \(AccessLogFormat.shortProposalId(proposalID))"
+                if compact.hasSuffix(suffix) { return String(compact.dropLast(suffix.count)) }
+            }
+            return compact
         case .error(let message):
             if !message.isEmpty { return message }
             return entry.responseSummary.isEmpty ? "error" : AccessLogFormat.compactResponse(entry.responseSummary)
@@ -510,58 +831,48 @@ private struct AccessLogRow: View {
         }
     }
 
-    private var timeLabel: String {
-        let clock: String
-        if Calendar.current.isDateInToday(entry.at) {
-            clock = entry.at.formatted(date: .omitted, time: .shortened)
-        } else {
-            clock = entry.at.formatted(date: .numeric, time: .shortened)
-        }
-        if let duration = AccessLogFormat.compactDuration(for: entry) {
-            return "\(clock) · \(duration)"
-        }
-        return clock
-    }
-
-    private var accessibilityText: String {
+    private func accessibilityText(request: String, response: String,
+                                   allowedLive: Int, allowedRemembered: Int,
+                                   blockedLive: Int, blockedRemembered: Int,
+                                   leak: Int, pass: Int, block: Int) -> String {
         let status: String
         switch entry.outcome {
         case .ok: status = "succeeded"
         case .error: status = "failed"
         }
-        var text = "\(entry.kind.badgeTitle) \(entry.agentName) \(requestValue) \(responseShort) \(status)"
-        if askAllowedLiveCount > 0 {
-            text += askAllowedLiveCount == 1
+        var text = "\(entry.kind.badgeTitle) \(entry.agentName) \(request) \(response) \(status)"
+        if allowedLive > 0 {
+            text += allowedLive == 1
                 ? ". Ask user allowed"
-                : ". Ask user allowed, \(askAllowedLiveCount) fields"
+                : ". Ask user allowed, \(allowedLive) fields"
         }
-        if askAllowedRememberedCount > 0 {
-            text += askAllowedRememberedCount == 1
+        if allowedRemembered > 0 {
+            text += allowedRemembered == 1
                 ? ". Ask remembered allow"
-                : ". Ask remembered allow, \(askAllowedRememberedCount) fields"
+                : ". Ask remembered allow, \(allowedRemembered) fields"
         }
-        if askBlockedLiveCount > 0 {
-            text += askBlockedLiveCount == 1
+        if blockedLive > 0 {
+            text += blockedLive == 1
                 ? ". Ask user blocked"
-                : ". Ask user blocked, \(askBlockedLiveCount) fields"
+                : ". Ask user blocked, \(blockedLive) fields"
         }
-        if askBlockedRememberedCount > 0 {
-            text += askBlockedRememberedCount == 1
+        if blockedRemembered > 0 {
+            text += blockedRemembered == 1
                 ? ". Ask remembered block"
-                : ". Ask remembered block, \(askBlockedRememberedCount) fields"
+                : ". Ask remembered block, \(blockedRemembered) fields"
         }
-        if leakHitCount > 0 {
-            text += ". Leak guard \(leakHitCount) detection\(leakHitCount == 1 ? "" : "s")"
+        if leak > 0 {
+            text += ". Leak guard \(leak) detection\(leak == 1 ? "" : "s")"
         }
-        if passHitCount > 0 {
-            text += passHitCount == 1
+        if pass > 0 {
+            text += pass == 1
                 ? ". Pass applied"
-                : ". Pass applied, \(passHitCount) hits"
+                : ". Pass applied, \(pass) hits"
         }
-        if blockHitCount > 0 {
-            text += blockHitCount == 1
+        if block > 0 {
+            text += block == 1
                 ? ". Block applied"
-                : ". Block applied, \(blockHitCount) hits"
+                : ". Block applied, \(block) hits"
         }
         return text
     }
@@ -1318,6 +1629,17 @@ enum AccessLogFormat {
         }.joined(separator: "\n\n")
     }
 
+    static func diagnosticCopy(_ entries: [AuditEntry]) -> String {
+        let formatter = ISO8601DateFormatter()
+        let lines = entries.map { entry in
+            let outcome = AccessLogBadge.ask(entry) ?? AccessLogBadge.proposal(entry)
+            let status = entry.outcome == .ok ? (outcome?.title ?? "Succeeded") : "Failed"
+            let duration = compactDuration(for: entry) ?? "—"
+            return "\(formatter.string(from: entry.at)) · \(entry.kind.rawValue) · \(status) · \(duration)"
+        }
+        return (["MailGent Access Log · Diagnostic Summary"] + lines).joined(separator: "\n")
+    }
+
     static func searchTexts(_ entry: AuditEntry) -> [String] {
         var texts = [entry.detail, entry.requestSummary, entry.responseSummary]
         if case .error(let message) = entry.outcome {
@@ -1737,9 +2059,72 @@ enum AccessLogFormat {
         return String(trimmed.prefix(8))
     }
 
+    /// Left-list text for a stored audit `detail`, with the full Ask /
+    /// proposal / account IDs embedded in it removed for display only.
+    /// Stored data is untouched: the identicon chips keep the full ID on
+    /// hover, and the right pane, search, and copy actions still see it.
+    ///
+    /// - ` · <askId>` / ` · <proposalId>` suffixes drop, leaving the
+    ///   status word (`awaiting_user`, `allow`, `expired`, …).
+    /// - A detail that is exactly an ask/proposal ID becomes empty.
+    /// - A leading `<accountID>/` path segment drops, leaving
+    ///   `placement/messageID[/filename]`; the message ID stays.
+    ///
+    /// Matching is case-insensitive against the IDs known for the entry,
+    /// so unrelated text (search queries, draft labels, …) is unchanged.
+    static func displayDetail(
+        _ detail: String,
+        askId: String? = nil,
+        proposalId: String? = nil,
+        accountID: String? = nil
+    ) -> String {
+        var result = detail
+        for id in [askId, proposalId] {
+            guard let id, !id.isEmpty else { continue }
+            if result.compare(id, options: .caseInsensitive) == .orderedSame {
+                return ""
+            }
+            let suffix = " · \(id)"
+            if result.count >= suffix.count,
+               result.suffix(suffix.count).compare(suffix, options: .caseInsensitive) == .orderedSame {
+                result = String(result.dropLast(suffix.count))
+            }
+        }
+        if let accountID, !accountID.isEmpty {
+            let prefix = "\(accountID)/"
+            if result.count > prefix.count,
+               result.prefix(prefix.count).compare(prefix, options: .caseInsensitive) == .orderedSame {
+                result = String(result.dropFirst(prefix.count))
+            }
+        }
+        return result
+    }
+
+    /// `displayDetail` with the IDs recovered from the entry's own stored
+    /// request/response summaries (and message/placement refs for the
+    /// account), so rows already in the log compact the same way.
+    static func displayDetail(for entry: AuditEntry) -> String {
+        let request = jsonObject(entry.requestSummary)
+        let response = jsonObject(entry.responseSummary)
+        func value(_ key: String) -> String? {
+            (request?[key] as? String) ?? (response?[key] as? String)
+        }
+        return displayDetail(
+            entry.detail,
+            askId: value("askId"),
+            proposalId: value("proposalId"),
+            accountID: value("accountID")
+                ?? entry.messages.first?.accountID
+                ?? entry.placements.first?.accountID)
+    }
+
     /// Compact duration when `finishedAt` is present (e.g. `1.2s`, `45s`, `3m`).
     static func compactDuration(for entry: AuditEntry) -> String? {
-        guard let seconds = entry.duration, seconds >= 0 else { return nil }
+        compactDuration(seconds: entry.duration)
+    }
+
+    static func compactDuration(seconds: TimeInterval?) -> String? {
+        guard let seconds, seconds.isFinite, seconds >= 0 else { return nil }
         if seconds < 10 {
             return String(format: "%.1fs", seconds)
         }
