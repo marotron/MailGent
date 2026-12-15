@@ -1,5 +1,6 @@
 import AppKit
 import MailStore
+import QuickLook
 import SwiftUI
 
 /// Confirm dialog for MCP `propose_send`. Ask chrome + Variant B body preview
@@ -8,12 +9,12 @@ import SwiftUI
 /// Send keeps the window open through Automation handoff (sending → handed off / failed).
 struct SendProposalPromptDialog: View {
     @ObservedObject var model: SendProposalConfirmModel
+    @ObservedObject var attachmentReview: SendProposalAttachmentReview
     let proposal: SendProposal
     let resolvedContext: ProposeSendResolvedContext?
     let onSend: () -> Void
     let onOpenInMail: () -> Void
     let onCancel: () -> Void
-    let onRetry: () -> Void
     let onDone: () -> Void
     var onOpenContextOriginal: (ContextThreadOriginal) -> Void = { _ in }
 
@@ -69,7 +70,15 @@ struct SendProposalPromptDialog: View {
     var body: some View {
         VStack(alignment: .leading, spacing: ConditionalAskLayout.gap) {
             if model.isReview {
-                lead
+                if attachmentReview.verification == .changed {
+                    PhaseBanner(
+                        tone: .failure,
+                        title: "Attachment changed",
+                        subtitle: "The approved copy no longer matches. Ask the agent to propose again."
+                    )
+                } else {
+                    lead
+                }
             } else {
                 phaseBanner
             }
@@ -87,6 +96,9 @@ struct SendProposalPromptDialog: View {
             }
             .opacity(model.isReview ? 1 : 0.72)
             .allowsHitTesting(model.isReview)
+            if attachmentReview.hadAttachments {
+                SendProposalAttachmentStrip(review: attachmentReview, canRemove: model.isReview)
+            }
             if !usedSecretSummaries.isEmpty, model.isReview {
                 ProposeSendSecretUsedStrip(summaries: usedSecretSummaries)
             }
@@ -139,9 +151,9 @@ struct SendProposalPromptDialog: View {
 
     private var phaseTitle: String {
         switch model.phase {
-        case .sending: "Sending via Apple Mail…"
+        case .sending: model.handoffMode == .send ? "Sending via Apple Mail…" : "Opening in Apple Mail…"
         case .handedOff: "Handed to Apple Mail"
-        case .failed: "Mail refused the send"
+        case let .failed(message): message.hasPrefix("Attachment changed.") ? "Attachment changed" : "Apple Mail handoff failed"
         case .review: ""
         }
     }
@@ -149,9 +161,13 @@ struct SendProposalPromptDialog: View {
     private var phaseSubtitle: String {
         switch model.phase {
         case .sending:
-            "Handing the message to Mail (Automation). Not waiting for Sent."
+            model.handoffMode == .send
+                ? "Handing the message to Mail (Automation). Not waiting for Sent."
+                : "Opening a compose window in Apple Mail."
         case .handedOff:
-            "Mail accepted the send. It may take a moment to appear in Sent."
+            model.handoffMode == .send
+                ? "Mail accepted the send. It may take a moment to appear in Sent."
+                : "Mail opened the message for you to review. It has not been sent."
         case let .failed(message):
             message
         case .review:
@@ -311,12 +327,12 @@ struct SendProposalPromptDialog: View {
 
                 Button("Open in Mail") { onOpenInMail() }
                     .buttonStyle(AskPrimaryFooterButtonStyle(prominent: false))
-                    .disabled(secretConstantsBlocked)
+                    .disabled(secretConstantsBlocked || attachmentReview.verification != .valid)
 
                 Button("Send") { onSend() }
                     .buttonStyle(AskPrimaryFooterButtonStyle(prominent: true))
                     .keyboardShortcut(.defaultAction)
-                    .disabled(secretConstantsBlocked)
+                    .disabled(secretConstantsBlocked || attachmentReview.verification != .valid)
             }
         case .sending:
             HStack(spacing: 8) {
@@ -334,8 +350,6 @@ struct SendProposalPromptDialog: View {
             }
         case .failed:
             HStack(spacing: 8) {
-                Button("Try again") { onRetry() }
-                    .buttonStyle(AskPrimaryFooterButtonStyle(prominent: false))
                 Spacer(minLength: 8)
                 Button("Close") { onCancel() }
                     .buttonStyle(AskPrimaryFooterButtonStyle(prominent: true))
@@ -363,6 +377,98 @@ struct SendProposalPromptDialog: View {
         }
     }
 
+}
+
+/// Compact review of private staged copies; paths shown to the human are source paths only.
+struct SendProposalAttachmentStrip: View {
+    @ObservedObject var review: SendProposalAttachmentReview
+    let canRemove: Bool
+    var onRemove: ((Int) -> Void)?
+    @State private var previewURL: URL?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("Attachments · \(review.attachments.count)")
+                Spacer()
+                if review.attachments.count > 1 {
+                    Text("\(ByteCountFormatter.string(fromByteCount: review.attachments.reduce(0) { $0 + $1.byteCount }, countStyle: .file)) total")
+                }
+            }
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.secondary)
+            ScrollView {
+                VStack(spacing: 0) {
+                    if review.attachments.isEmpty {
+                        Text("No attachments remain.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                    } else {
+                        ForEach(Array(review.attachments.enumerated()), id: \.offset) { index, attachment in
+                            if index > 0 { Divider().opacity(0.35) }
+                            HStack(spacing: 7) {
+                                Image(nsImage: NSWorkspace.shared.icon(forFile: attachment.stagedPath))
+                                    .resizable()
+                                    .frame(width: 20, height: 20)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(attachment.displayName)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                    Text(attachment.originalPath)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(ByteCountFormatter.string(fromByteCount: attachment.byteCount, countStyle: .file))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                Button("Preview") {
+                                    Task {
+                                        await review.verify()
+                                        guard review.verification == .valid,
+                                              review.attachments.contains(attachment)
+                                        else { return }
+                                        previewURL = URL(fileURLWithPath: attachment.stagedPath)
+                                    }
+                                }
+                                .disabled(review.verification != .valid)
+                                Button {
+                                    if let onRemove { onRemove(index) } else { review.remove(at: index) }
+                                } label: {
+                                    Image(systemName: "xmark")
+                                }
+                                .disabled(!canRemove)
+                                .help("Remove \(attachment.displayName)")
+                                .accessibilityLabel("Remove \(attachment.displayName)")
+                            }
+                            .font(.caption2)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 126)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12)))
+            if !review.attachments.isEmpty {
+                Text("Apple Mail may use Mail Drop, which uploads attachments to iCloud.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .quickLookPreview($previewURL)
+        .task(id: review.attachments) {
+            while !Task.isCancelled {
+                await review.verify()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+    }
 }
 
 extension SendProposalPromptDialog {

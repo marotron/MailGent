@@ -14,6 +14,14 @@ enum PairingKeychain {
         ]
     }
 
+    static func resolveCredential(_ storedCredential: String, agentID: String, lookup: (String) throws -> String?) throws -> String {
+        if !storedCredential.isEmpty { return storedCredential }
+        guard let credential = try lookup(agentID), !credential.isEmpty else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        return credential
+    }
+
     static func read(_ agentID: String) throws -> String? {
         var lookup = query(agentID)
         lookup[kSecReturnData as String] = true

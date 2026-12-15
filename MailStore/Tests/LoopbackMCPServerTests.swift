@@ -688,6 +688,32 @@ struct LoopbackMCPServerTests {
         #expect(response.body.contains("\"name\":\"set_source\""))
         // Always listed (even when master toggle off) so MCP clients need not reconnect.
         #expect(response.body.contains("\"name\":\"list_secrets\""))
+        let json = try #require(JSONSerialization.jsonObject(with: Data(response.body.utf8)) as? [String: Any])
+        let result = try #require(json["result"] as? [String: Any])
+        let tools = try #require(result["tools"] as? [[String: Any]])
+        for name in ["propose_send", "create_draft", "update_draft"] {
+            let tool = try #require(tools.first { $0["name"] as? String == name })
+            let description = try #require(tool["description"] as? String)
+            #expect(description.contains("~/MailGent/Attachments"))
+            #expect(description.contains("single approved folder"))
+            #expect(description.contains("permission"))
+            let schema = try #require(tool["inputSchema"] as? [String: Any])
+            let properties = try #require(schema["properties"] as? [String: Any])
+            let attachments = try #require(properties["attachments"] as? [String: Any])
+            let guidance = try #require(attachments["description"] as? String)
+            #expect(guidance.contains("absolute path"))
+            #expect(guidance.contains("paths relative"))
+            #expect(guidance.contains("~/MailGent/Attachments"))
+            #expect(guidance.contains("not automatically approved"))
+            let items = try #require(attachments["items"] as? [String: Any])
+            let choices = try #require(items["oneOf"] as? [[String: Any]])
+            let stringChoice = try #require(choices.first { $0["type"] as? String == "string" })
+            #expect((stringChoice["description"] as? String)?.contains("approved") == true)
+            let objectChoice = try #require(choices.first { $0["type"] as? String == "object" })
+            let objectProperties = try #require(objectChoice["properties"] as? [String: Any])
+            let path = try #require(objectProperties["path"] as? [String: Any])
+            #expect((path["description"] as? String)?.contains("approved") == true)
+        }
     }
 
     @Test func listSecretsErrorsWhenDisabled() async throws {
@@ -1850,6 +1876,239 @@ struct LoopbackMCPServerTests {
         #expect(response.body.contains("Unknown") || response.body.contains("proposalId"))
     }
 
+    @Test func awaitProposeSendRejectsAnotherAgentWithoutConsumingInterim() async throws {
+        let env = try LoopbackFixture(
+            mailOutgoingSender: FakeMailOutgoingSender(),
+            agentMayProposeSend: true,
+            sendProposalPrompter: { _ in
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                return .cancel
+            }
+        )
+        defer { env.remove() }
+        let otherCredential = "other-token"
+        _ = try env.pairing.register(name: "Other", trustClass: .machineLocal, credential: otherCredential)
+        let ack = try await Self.proposeSendAck(
+            env.server,
+            credential: env.credential,
+            arguments: ["to": "a@b.c", "subject": "Private", "body": "Hello"]
+        )
+        let proposalId = try #require(ack["proposalId"] as? String)
+        #expect(env.server.host.pendingProposals.publishInterim(
+            id: proposalId,
+            decision: .attentionRequested,
+            payload: ProposalAgentPayload(outcome: "attention_requested", proposalId: proposalId)
+        ))
+
+        let response = await env.server.handle(
+            LoopbackMCPRequest(
+                method: "POST",
+                path: "/mcp",
+                headers: ["Authorization": "Bearer \(otherCredential)"],
+                body: try Self.toolCallJSONObject(
+                    name: "await_propose_send",
+                    arguments: ["proposalId": proposalId, "timeout": 1]
+                )
+            )
+        )
+        #expect(response.body.contains("isError"))
+        #expect(!response.body.contains("attention_requested"))
+        let owner = try await Self.awaitProposeSendPayload(
+            env.server, credential: env.credential, proposalId: proposalId
+        )
+        #expect(owner["outcome"] as? String == "attention_requested")
+    }
+
+    @Test func revisionRejectsAnotherAgentBeforeInspectingItsPayload() async throws {
+        let env = try LoopbackFixture(
+            agentMayProposeSend: true,
+            sendProposalPrompter: { _ in
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                return .cancel
+            }
+        )
+        defer { env.remove() }
+        let otherCredential = "other-token"
+        _ = try env.pairing.register(name: "Other", trustClass: .machineLocal, credential: otherCredential)
+        let ack = try await Self.proposeSendAck(
+            env.server, credential: env.credential,
+            arguments: ["to": "a@b.c", "subject": "Private", "body": "Hello"]
+        )
+        let proposalId = try #require(ack["proposalId"] as? String)
+        #expect(env.server.host.pendingProposals.publishInterim(
+            id: proposalId,
+            decision: .attentionRequested,
+            payload: ProposalAgentPayload(outcome: "attention_requested", proposalId: proposalId)
+        ))
+        let response = await env.server.handle(LoopbackMCPRequest(
+            method: "POST", path: "/mcp",
+            headers: ["Authorization": "Bearer \(otherCredential)"],
+            body: try Self.toolCallJSONObject(name: "propose_send", arguments: [
+                "to": "a@b.c", "subject": "Private", "body": "changed",
+                "revises": ["proposalId": proposalId, "results": "invalid"]
+            ])
+        ))
+        #expect(response.body.contains("isError"))
+        #expect(response.body.contains("Unknown or expired"))
+        let owner = try await Self.awaitProposeSendPayload(
+            env.server, credential: env.credential, proposalId: proposalId
+        )
+        #expect(owner["outcome"] as? String == "attention_requested")
+    }
+
+    @Test func awaitProposeSendReportsHandoffInProgress() async throws {
+        let env = try LoopbackFixture(
+            mailOutgoingSender: FakeMailOutgoingSender(),
+            agentMayProposeSend: true,
+            sendProposalPrompter: { _ in
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                return .cancel
+            }
+        )
+        defer { env.remove() }
+        let ack = try await Self.proposeSendAck(
+            env.server,
+            credential: env.credential,
+            arguments: ["to": "a@b.c", "subject": "Handoff", "body": "Hello"]
+        )
+        let proposalId = try #require(ack["proposalId"] as? String)
+        #expect(env.server.host.pendingProposals.claimDelivery(id: proposalId))
+        let response = await env.server.handle(
+            LoopbackMCPRequest(
+                method: "POST",
+                path: "/mcp",
+                headers: ["Authorization": "Bearer \(env.credential)"],
+                body: try Self.toolCallJSONObject(
+                    name: "await_propose_send",
+                    arguments: ["proposalId": proposalId, "timeout": 1]
+                )
+            )
+        )
+        let payload = try Self.toolPayload(response.body)
+        #expect(payload["status"] as? String == "handing_off")
+    }
+
+    @Test func awaitProposeSendReportsPreparationAndFailure() async throws {
+        let env = try LoopbackFixture()
+        defer { env.remove() }
+        let agent = try env.pairing.authenticate(credential: env.credential)
+        let proposal = SendProposal(agentName: agent.name, to: ["a@b.c"], subject: "Preparing", body: "Hello")
+        guard case .created = env.server.host.pendingProposals.submit(
+            agentID: agent.id, proposal: proposal, preparationKey: "synthetic"
+        ) else {
+            Issue.record("Expected a preparing proposal")
+            return
+        }
+        func awaitPayload() async throws -> [String: Any] {
+            let response = await env.server.handle(LoopbackMCPRequest(
+                method: "POST", path: "/mcp",
+                headers: ["Authorization": "Bearer \(env.credential)"],
+                body: try Self.toolCallJSONObject(name: "await_propose_send", arguments: [
+                    "proposalId": proposal.id, "timeout": 1
+                ])
+            ))
+            return try Self.toolPayload(response.body)
+        }
+        #expect(try await awaitPayload()["status"] as? String == "preparing_attachments")
+        env.server.host.pendingProposals.failAttachmentPreparation(id: proposal.id, message: "Synthetic failure")
+        let failed = try await awaitPayload()
+        #expect(failed["status"] as? String == "attachment_preparation_failed")
+        #expect(failed["message"] as? String == "Synthetic failure")
+    }
+
+    @Test func proposeSendRejectsAttachmentsWithoutAgentPermission() async throws {
+        let captured = ProposalCaptureBox()
+        let env = try LoopbackFixture(
+            mailOutgoingSender: FakeMailOutgoingSender(),
+            agentMayProposeSend: true,
+            sendProposalPrompter: { proposal in
+                captured.value = proposal
+                return .cancel
+            }
+        )
+        defer { env.remove() }
+        let response = await env.server.handle(
+            LoopbackMCPRequest(
+                method: "POST",
+                path: "/mcp",
+                headers: ["Authorization": "Bearer \(env.credential)"],
+                body: try Self.toolCallJSONObject(
+                    name: "propose_send",
+                    arguments: [
+                        "to": "a@b.c", "subject": "PDF", "body": "Hello",
+                        "attachments": ["/Users/example/Documents/test.pdf"]
+                    ]
+                )
+            )
+        )
+        #expect(response.body.contains("isError"))
+        #expect(captured.value == nil)
+    }
+
+    @Test func proposeSendStagesAndHandsOffAttachments() async throws {
+        let captured = ProposalCaptureBox()
+        let outgoing = FakeMailOutgoingSender()
+        let env = try LoopbackFixture(
+            mailOutgoingSender: outgoing,
+            agentMayProposeSend: true,
+            sendProposalPrompter: { proposal in
+                captured.value = proposal
+                return .send
+            }
+        )
+        defer { env.remove() }
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("MailGent-proposal-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("source.txt")
+        try Data("synthetic".utf8).write(to: file)
+        let agent = try env.pairing.authenticate(credential: env.credential)
+        env.server.host.setAttachmentPermissions(agentIDs: [agent.id], allowedRoots: [root.path])
+        let response = await env.server.handle(LoopbackMCPRequest(
+            method: "POST", path: "/mcp",
+            headers: ["Authorization": "Bearer \(env.credential)"],
+            body: try Self.toolCallJSONObject(name: "propose_send", arguments: [
+                "to": "a@b.c", "subject": "Synthetic", "body": "Hello",
+                "attachments": [["path": "source.txt", "filename": "żółć.txt"]]
+            ])
+        ))
+        let ack = try Self.toolPayload(response.body)
+        #expect(ack["status"] as? String == "preparing_attachments")
+        let id = try #require(ack["proposalId"] as? String)
+        var result: [String: Any] = [:]
+        for _ in 0..<50 {
+            let awaited = await env.server.handle(LoopbackMCPRequest(
+                method: "POST", path: "/mcp",
+                headers: ["Authorization": "Bearer \(env.credential)"],
+                body: try Self.toolCallJSONObject(name: "await_propose_send", arguments: [
+                    "proposalId": id, "timeout": 1
+                ])
+            ))
+            result = try Self.toolPayload(awaited.body)
+            if result["outcome"] != nil || result["status"] as? String == "attachment_preparation_failed" { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(result["outcome"] as? String == "send")
+        let metadata = try #require(result["attachments"] as? [[String: Any]])
+        #expect(metadata.first?["filename"] as? String == "żółć.txt")
+        let attachment = try #require(captured.value?.attachments.first)
+        #expect(attachment.originalPath == file.path)
+        defer {
+            let batchDirectory = URL(fileURLWithPath: attachment.stagedPath)
+                .deletingLastPathComponent().deletingLastPathComponent()
+            try? FileManager.default.removeItem(at: batchDirectory)
+        }
+        #expect(try Data(contentsOf: URL(fileURLWithPath: attachment.stagedPath)) == Data("synthetic".utf8))
+        #expect(outgoing.deliveries.count == 1)
+        let proposalRows = env.audit.entries().filter { $0.kind == .proposeSend }
+        let initialRows = proposalRows.filter { $0.detail.hasPrefix("preparing_attachments ·") }
+        #expect(initialRows.count == 1)
+        #expect(initialRows.first?.requestSummary.contains("[redacted]") == true)
+        #expect(proposalRows.filter { $0.responseSummary.contains("preparing_attachments") }.count == 1)
+        #expect(!response.body.contains(attachment.stagedPath))
+    }
+
     @Test func proposeSendIgnoresContextWhenExperimentalOff() async throws {
         let box = ProposalCaptureBox()
         let env = try LoopbackFixture(
@@ -2062,8 +2321,7 @@ struct LoopbackMCPServerTests {
         #expect(first.body.contains("isError"))
         #expect(outgoing.deliveries.count == 1)
 
-        // Claim must not stick after failure — a bare `outcome: send` without a second
-        // deliver would lie that Apple Mail accepted the message.
+        // Mail may have accepted the Apple Event despite an error; do not retry it.
         let second = await env.server.handle(
             LoopbackMCPRequest(
                 method: "POST",
@@ -2075,16 +2333,13 @@ struct LoopbackMCPServerTests {
                 )
             )
         )
-        if !second.body.contains("isError") {
-            let payload = try Self.toolPayload(second.body)
-            #expect(payload["outcome"] as? String != "send")
-        }
-        #expect(outgoing.deliveries.count >= 1)
-        // Still failing (error uncleared): either error again or retry attempt; never silent success.
-        #expect(second.body.contains("isError") || second.body.contains("Mail refused"))
+        let payload = try Self.toolPayload(second.body)
+        #expect(payload["status"] as? String == "delivery_unknown")
+        #expect(payload["outcome"] as? String != "send")
+        #expect(outgoing.deliveries.count == 1)
     }
 
-    @Test func awaitProposeSendRetriesDeliverAfterPriorFailure() async throws {
+    @Test func awaitProposeSendDoesNotRetryAmbiguousDelivery() async throws {
         let outgoing = FakeMailOutgoingSender(error: .scriptFailed("Mail refused"))
         let env = try LoopbackFixture(
             mailOutgoingSender: outgoing,
@@ -2115,13 +2370,15 @@ struct LoopbackMCPServerTests {
         #expect(outgoing.deliveries.count == 1)
 
         outgoing.error = nil
-        let payload = try await Self.awaitProposeSendPayload(
-            env.server,
-            credential: env.credential,
-            proposalId: proposalId
-        )
-        #expect(payload["outcome"] as? String == "send")
-        #expect(outgoing.deliveries.count == 2)
+        let response = await env.server.handle(LoopbackMCPRequest(
+            method: "POST",
+            path: "/mcp",
+            headers: ["Authorization": "Bearer \(env.credential)"],
+            body: try Self.toolCallJSONObject(name: "await_propose_send", arguments: ["proposalId": proposalId])
+        ))
+        let payload = try Self.toolPayload(response.body)
+        #expect(payload["status"] as? String == "delivery_unknown")
+        #expect(outgoing.deliveries.count == 1)
     }
 
     @Test func proposeSendRejectsEmptyPlacementSenderWhenRevealOff() async throws {
@@ -2490,6 +2747,110 @@ struct LoopbackMCPServerTests {
         let versions = try env.server.host.ledger.list(draftID: draftID)
         #expect(versions.map(\.label) == ["v2", "v1"])
         #expect(try env.server.host.ledger.copy(versionID: versions[0].id) == "Hello Ava — revised")
+    }
+
+    @Test func draftAttachmentSnapshotsRequireOptInAndRemainPrivate() async throws {
+        let env = try LoopbackFixture()
+        defer { env.remove() }
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("MailGent-draft-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("sample.txt")
+        try Data("first".utf8).write(to: source)
+
+        func call(_ name: String, _ arguments: [String: Any], credential: String) async throws -> LoopbackMCPResponse {
+            await env.server.handle(LoopbackMCPRequest(
+                method: "POST", path: "/mcp",
+                headers: ["Authorization": "Bearer \(credential)"],
+                body: try Self.toolCallJSONObject(name: name, arguments: arguments)
+            ))
+        }
+
+        let arguments: [String: Any] = ["body": "draft", "attachments": [source.path]]
+        let denied = try await call("create_draft", arguments, credential: env.credential)
+        #expect(denied.body.contains("isError"))
+        let agent = try env.pairing.authenticate(credential: env.credential)
+        env.server.host.setAttachmentPermissions(agentIDs: [agent.id], allowedRoots: [root.path])
+        let created = try await call("create_draft", arguments, credential: env.credential)
+        #expect(!created.body.contains("isError"))
+        #expect(!created.body.contains(root.path))
+        let createdPayload = try Self.toolPayload(created.body)
+        let draftID = try #require(createdPayload["draftID"] as? String)
+        let metadata = try #require(createdPayload["attachments"] as? [[String: Any]])
+        #expect(metadata.first?["filename"] as? String == "sample.txt")
+        #expect(metadata.first?["byteCount"] as? Int == 5)
+        #expect(metadata.first?["sha256"] is String)
+        #expect(metadata.first?["stagedPath"] == nil)
+        let auditEntry = try #require(env.audit.entries().first { $0.kind == .createDraft })
+        #expect(auditEntry.requestSummary.contains("[redacted]"))
+        #expect(!env.audit.entries().contains { $0.requestSummary.contains(root.path) })
+
+        try Data("second".utf8).write(to: source)
+        let preserved = try await call("update_draft", ["draftID": draftID, "body": "v2"], credential: env.credential)
+        #expect(!preserved.body.contains("isError"))
+        let cleared = try await call(
+            "update_draft", ["draftID": draftID, "body": "v3", "attachments": []], credential: env.credential
+        )
+        #expect((try Self.toolPayload(cleared.body)["attachments"] as? [[String: Any]])?.isEmpty == true)
+        let versions = try env.server.host.ledger.list(draftID: draftID)
+        #expect(versions.count == 3)
+        #expect(versions[0].attachments.isEmpty)
+        let snapshot = try #require(versions[1].attachments.first)
+        #expect(snapshot == versions[2].attachments.first)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: snapshot.stagedPath)) == Data("first".utf8))
+    }
+
+    @Test func draftAttachmentsRejectInvalidRequestsAndOtherAgents() async throws {
+        let env = try LoopbackFixture()
+        defer { env.remove() }
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("MailGent-draft-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("sample.txt")
+        try Data("first".utf8).write(to: source)
+        let agent = try env.pairing.authenticate(credential: env.credential)
+        env.server.host.setAttachmentPermissions(agentIDs: [agent.id], allowedRoots: [root.path])
+
+        func call(_ name: String, _ arguments: [String: Any], credential: String) async throws -> LoopbackMCPResponse {
+            await env.server.handle(LoopbackMCPRequest(
+                method: "POST", path: "/mcp",
+                headers: ["Authorization": "Bearer \(credential)"],
+                body: try Self.toolCallJSONObject(name: name, arguments: arguments)
+            ))
+        }
+        let created = try await call(
+            "create_draft", ["body": "original", "attachments": [["path": source.path]]], credential: env.credential
+        )
+        let draftID = try Self.extractJSONString(created.body, key: "draftID")
+        let renamed = try await call("update_draft", [
+            "draftID": draftID, "body": "bad",
+            "attachments": [["path": "sample.txt", "filename": "other.txt"]]
+        ], credential: env.credential)
+        #expect(!renamed.body.contains("isError"))
+        let renamedMetadata = try #require(try Self.toolPayload(renamed.body)["attachments"] as? [[String: Any]])
+        #expect(renamedMetadata.first?["filename"] as? String == "other.txt")
+        let outside = try await call("update_draft", [
+            "draftID": draftID, "body": "bad", "attachments": ["/outside/sample.txt"]
+        ], credential: env.credential)
+        #expect(outside.body.contains("isError"))
+        #expect(!outside.body.contains("/outside/sample.txt"))
+
+        let otherCredential = "other-token"
+        _ = try env.pairing.register(name: "Other", trustClass: .machineLocal, credential: otherCredential)
+        let other = try await call(
+            "update_draft", ["draftID": draftID, "body": "bad"], credential: otherCredential
+        )
+        #expect(other.body.contains("isError"))
+        #expect(try env.server.host.ledger.list(draftID: draftID).count == 2)
+
+        let proposed = try await call("propose_send", [
+            "to": "a@b.c", "subject": "PDF", "body": "draft", "attachments": [source.path]
+        ], credential: env.credential)
+        #expect(proposed.body.contains("isError"))
+        #expect(proposed.body.contains("disabled"))
+        #expect(!proposed.body.contains(source.path))
     }
 
     @Test func initializedNotificationReturnsAccepted() async throws {

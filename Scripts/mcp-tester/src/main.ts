@@ -183,6 +183,8 @@ function setConnected(ok: boolean, message: string) {
       btn.disabled = !ok || inFlight || !("attachments" in schemaProperties(tool));
     } else if (name === "search") {
       btn.disabled = !ok || inFlight || !tools.some((t) => t.name === "search");
+    } else if (name === "propose_send_attachments") {
+      btn.disabled = !ok || inFlight || !tools.some((t) => t.name === "propose_send");
     } else {
       btn.disabled = !ok || inFlight || !tools.some((t) => t.name === name);
     }

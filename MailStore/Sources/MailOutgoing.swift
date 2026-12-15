@@ -19,6 +19,8 @@ public struct SendProposal: Equatable, Sendable {
     public let secretConstantMissing: [String]
     /// Body with `{{mg:name}}` still in place. Agent-facing diffs use this, not the resolved body.
     public let tokenizedBody: String
+    /// Private staged copies. Their owner must retain them until Mail is finished with them.
+    public let attachments: [StagedMailAttachment]
 
     public init(
         id: String = UUID().uuidString,
@@ -32,7 +34,8 @@ public struct SendProposal: Equatable, Sendable {
         context: SendProposalContext? = nil,
         secretConstantSpans: [SecretConstantResolveSpan] = [],
         secretConstantMissing: [String] = [],
-        tokenizedBody: String? = nil
+        tokenizedBody: String? = nil,
+        attachments: [StagedMailAttachment] = []
     ) {
         self.id = id
         self.agentName = agentName
@@ -46,10 +49,27 @@ public struct SendProposal: Equatable, Sendable {
         self.secretConstantSpans = secretConstantSpans
         self.secretConstantMissing = secretConstantMissing
         self.tokenizedBody = tokenizedBody ?? body
+        self.attachments = attachments
     }
 
     public var canDeliverSecretConstants: Bool {
         secretConstantMissing.isEmpty
+    }
+
+    /// Call immediately before handing off to Mail; generation also checks as a safeguard.
+    public func verifyAttachments() throws {
+        for attachment in attachments {
+            try MailAttachmentStager.verify(attachment)
+        }
+    }
+
+    public func replacingAttachments(_ attachments: [StagedMailAttachment]) -> SendProposal {
+        SendProposal(
+            id: id, agentName: agentName, to: to, subject: subject, body: body,
+            cc: cc, bcc: bcc, sender: sender, context: context,
+            secretConstantSpans: secretConstantSpans, secretConstantMissing: secretConstantMissing,
+            tokenizedBody: tokenizedBody, attachments: attachments
+        )
     }
 }
 
@@ -103,6 +123,11 @@ public enum MailOutgoingAppleScript {
     /// `email addresses`, sets `sender` in `make new outgoing message with properties`,
     /// and errors if the composed From email does not match (fail closed — no silent default).
     public static func script(for proposal: SendProposal, mode: MailOutgoingMode) -> String {
+        do {
+            try proposal.verifyAttachments()
+        } catch {
+            return "error \"MailGent: staged attachment verification failed.\""
+        }
         let visible = mode == .visibleCompose
         let requestedSender = proposal.sender?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -169,17 +194,17 @@ public enum MailOutgoingAppleScript {
             )
         }
 
-        lines.append("  tell newMessage")
-        for address in proposal.to {
-            lines.append(recipientLine(kind: "to", address: address))
+        if !proposal.attachments.isEmpty {
+            lines.append("  tell newMessage")
+            lines.append("    tell content")
+            for attachment in proposal.attachments {
+                lines.append(
+                    "      make new attachment with properties {file name:POSIX file \"\(escape(attachment.stagedPath))\"} at after the last paragraph"
+                )
+            }
+            lines.append("    end tell")
+            lines.append("  end tell")
         }
-        for address in proposal.cc {
-            lines.append(recipientLine(kind: "cc", address: address))
-        }
-        for address in proposal.bcc {
-            lines.append(recipientLine(kind: "bcc", address: address))
-        }
-        lines.append("  end tell")
 
         if hasSender {
             lines.append(contentsOf: [
@@ -194,8 +219,25 @@ public enum MailOutgoingAppleScript {
             ])
         }
 
-        if mode == .send {
+        // Mail cannot show a previously hidden compose. Populate recipients only
+        // after attachments and sender checks so the visible draft starts unaddressed.
+        lines.append("  tell newMessage")
+        for address in proposal.to {
+            lines.append(recipientLine(kind: "to", address: address))
+        }
+        for address in proposal.cc {
+            lines.append(recipientLine(kind: "cc", address: address))
+        }
+        for address in proposal.bcc {
+            lines.append(recipientLine(kind: "bcc", address: address))
+        }
+        lines.append("  end tell")
+
+        if mode == .visibleCompose && !proposal.attachments.isEmpty {
+            lines.append("  if visible of newMessage is not true then error \"MailGent: Mail did not open the compose window. Check Apple Mail Drafts before trying again.\"")
+        } else if mode == .send {
             lines.append("  send newMessage")
+            lines.append("  if result is not true then error \"MailGent: Mail did not send the message.\"")
         }
         lines.append("end tell")
         if hasSender {

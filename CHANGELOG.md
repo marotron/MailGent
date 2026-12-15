@@ -8,7 +8,7 @@ Release section headings use semver only (`## [0.4.0]`). **alpha** stays in READ
 
 ## [Unreleased]
 
-## [0.25.4] - 2026-12-15
+## [0.29.0] - 2026-12-15
 
 ### Added
 
@@ -32,7 +32,45 @@ Release section headings use semver only (`## [0.4.0]`). **alpha** stays in READ
 
 - Attachment access uses the same Remember setting and expiry as other Ask fields. Access Log identifies remembered attachment decisions.
 - Concurrent MCP responses stay attached to their own Access Log rows, and audit snapshots are saved in order.
-- MailGent migrates pairing credentials to Keychain and rejects browser-origin MCP requests. App diagnostics keep dynamic values private.
+- The local MCP listener rejects browser-origin requests. MailGent restricts access to local pairing and audit files and keeps dynamic values private in app diagnostics.
+
+## [0.28.0] - 2026-12-10
+
+### Added
+
+- Access Log: the filter bar has **Select for Agent**; selecting replaces it with a count, **Copy for Agent**, **Clear**, and **Cancel**. Call rows gain checkboxes, and the detail pane shows a copy preview with recorded requests and responses. **Clear** removes the selection; **Cancel** returns to the normal list and removes the selection controls.
+
+### Fixed
+
+- Restoring Keychain-backed agent pairings preserves existing agent identities and their permissions; unavailable credentials no longer trigger replacement pairings.
+- Attachment preparation no longer causes a proposal Access Log entry to be duplicated or overwrite a separate preparation event.
+
+### Breaking
+
+- Settings → General → **Allow attachments from** now permits one folder: **Add folder…** becomes **Change folder…** after selection, and selecting a new folder replaces the previous approval. If multiple folders were already approved, their rows and **Remove** buttons remain visible with **Choose one folder. Attachment access is disabled until then.** Choose a folder or remove the extras to resume. Files are not moved or deleted.
+- Attachment paths for `propose_send`, `create_draft`, and `update_draft` may be relative to the selected folder; absolute paths must remain inside it. Per-agent permission and file safety checks still apply.
+
+## [0.27.0] - 2026-12-09
+
+### Added
+
+- Control Center → Agents: each paired agent card adds **Show agent setup instructions** beneath the existing MCP controls, styled like **Show MCP config** with a trailing chevron. Click the label or chevron to expand the connection and safe-use guide; the label becomes **Hide agent setup instructions** and the chevron points down. **Copy instructions** remains visible below the control when collapsed and below the guide when expanded; **Instructions copied** confirms the action. The guide contains the local MCP URL but no Bearer; **Copy Bearer** and **Copy MCP config** remain separate.
+
+### Changed
+
+- Settings → General restores **Allow attachments from**, **Add folder…**, folder rows and **Remove** in a separate row; **Attachment folder** and **Open folder** are removed. The help text suggests `~/MailGent/Attachments`, but folders must be explicitly approved. **Allow attachments** remains per agent. Folder paths wrap, and **Human wait limit** has its own row. Earlier 0.27.0 candidates discarded saved folder approvals; re-add them if needed. Files are not moved or deleted.
+
+## [0.26.0] - 2026-12-08
+
+### Added
+
+- Attachment review: the send confirmation shows **Attachments · N** beneath the message, with each file’s name, size, original path, **Preview**, and a remove button; **Send** and **Open in Mail** wait for verification, and the strip warns that Apple Mail may use Mail Drop. Settings → General adds **Allow attachments from**, **Add folder…**, and per-agent **Allow attachments** switches, all off until configured.
+
+### Fixed
+
+- **Open in Mail** now opens a compose window with the approved attachments and recipients. The send confirmation shows **Handed to Apple Mail**, dims the message and offers **Done** instead of **Send** and **Open in Mail**. If Mail does not show the compose window, the confirmation instead shows **Apple Mail handoff failed**, asks you to check Drafts and offers **Close**; the agent receives `delivery_unknown` rather than a successful handoff.
+- MCP `await_propose_send` rejects another agent’s proposal ID without consuming its pending response. A conflicting proposal no longer instructs that agent to await it.
+- If an Apple Mail handoff fails with an uncertain result, `await_propose_send` reports `delivery_unknown` and blocks automatic retries while the duplicate guard is retained.
 
 ## [0.25.3] - 2026-12-02
 

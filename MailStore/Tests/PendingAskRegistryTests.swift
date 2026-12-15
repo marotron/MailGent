@@ -333,7 +333,16 @@ import Testing
         ))
     }
 
-    @Test func softClampAndCapByRemainingHardAndDefaultIs25() {
+    @Test func sleepProbeRetainsEarlierDurations() {
+        let slept = SleepProbe()
+        slept.record(10)
+        slept.record(300)
+        #expect(slept.hasSlept(10))
+        #expect(slept.hasSlept(300))
+        #expect(!slept.hasSlept(60))
+    }
+
+    @Test func softClampAndCapByRemainingHardAndDefaultIs25() async {
         #expect(PendingAskRegistry.defaultSoftTimeoutSeconds == 25)
         #expect(PendingAskRegistry.clampSoftTimeout(0) == 1)
         #expect(PendingAskRegistry.clampSoftTimeout(25) == 25)
@@ -350,14 +359,14 @@ import Testing
         let task = Task {
             await registry.awaitDecision(askId: id, agentID: "agent-1", softTimeout: 60)
         }
-        // Soft await sleeps remaining hard (10). Expiry schedule may also sleep (300) —
-        // wait for the capped soft value, not merely the first probe write.
+        // The expiry timer may record 300 before or after the capped soft wait of 10.
         let deadline = Date().addingTimeInterval(1)
-        while slept.lastSeconds != 10, Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.01)
+        while !slept.hasSlept(10), Date() < deadline {
+            try? await Task.sleep(nanoseconds: 10_000_000)
         }
-        task.cancel()
-        #expect(slept.lastSeconds == 10)
+        #expect(slept.hasSlept(10))
+        registry.resolve(askId: id, decision: .dismissed)
+        _ = await task.value
     }
 
     @Test func advancingInjectedClockExpiresWithoutWallSleep() async {
@@ -407,13 +416,26 @@ private final class ExpireBox: @unchecked Sendable {
 }
 
 private final class SleepProbe: @unchecked Sendable {
-    nonisolated(unsafe) var lastSeconds: TimeInterval?
+    private let lock = NSLock()
+    private var durations: Set<TimeInterval> = []
+
+    func record(_ seconds: TimeInterval) {
+        lock.lock()
+        defer { lock.unlock() }
+        durations.insert(seconds)
+    }
+
+    func hasSlept(_ seconds: TimeInterval) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return durations.contains(seconds)
+    }
 
     var sleep: @Sendable (Duration) async throws -> Void {
         { [self] duration in
             let seconds = Double(duration.components.seconds)
                 + Double(duration.components.attoseconds) / 1e18
-            self.lastSeconds = seconds
+            self.record(seconds)
             try await Task.sleep(nanoseconds: 60_000_000_000)
         }
     }
