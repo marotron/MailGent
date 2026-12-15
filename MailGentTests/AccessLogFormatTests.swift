@@ -1,8 +1,172 @@
+import Foundation
 import MailStore
 import Testing
 @testable import MailGent
 
 struct AccessLogFormatTests {
+
+    @Test func expandedThreadPreservesInterleavingInZenAndMonk() {
+        let request = #"{"accountID":"A","placement":"INBOX","id":"42"}"#
+        let calls = [
+            call("initial", .get, at: 1, request: request, response: #"{"askId":"ask","status":"awaiting_user"}"#),
+            call("noise", .status, at: 2),
+            call("decision", .awaitAsk, at: 3, request: #"{"askId":"ask"}"#, response: #"{"outcome":"allow"}"#),
+            call("other-agent", .get, at: 4, agent: "B", request: request),
+            call("read", .get, at: 5, request: request)
+        ]
+        let ids = Set(calls.map(\.id))
+        let group = AccessLogGroup.Key.ask("A", "ask")
+        let expected = ["read", "other-agent", "decision", "noise", "initial"]
+        for mode in [AccessLogMode.zen, .monk] {
+            let collapsed = AccessLogTimeline(entries: calls, visibleIDs: ids, mode: mode, expanded: nil, direction: .down)
+            #expect(collapsed.rows.map(\.id) == ["read", "other-agent", "noise"])
+            #expect(collapsed.focusedRow("decision")?.group?.outcome == .allowed)
+            #expect(collapsed.focusedRow("decision")?.group?.duration == 6)
+            for direction in AccessLogDirection.allCases {
+                let expanded = AccessLogTimeline(entries: calls, visibleIDs: ids, mode: mode, expanded: group, direction: direction)
+                #expect(expanded.rows.map(\.id) == expected)
+                #expect(expanded.rows.first(where: \.isAnchor)?.id == (direction == .down ? "read" : "initial"))
+                #expect(expanded.rows.first { $0.id == "noise" }?.railBelow == true)
+                #expect(expanded.rows.first { $0.id == "noise" }?.group == nil)
+            }
+        }
+        let all = AccessLogTimeline(entries: calls, visibleIDs: ids, mode: .all, expanded: group, direction: .down)
+        #expect(all.rows.map(\.id) == expected)
+        #expect(all.rows.allSatisfy { $0.group == nil })
+    }
+
+    @Test func distinctAsksForSameMessageStaySeparate() {
+        let request = #"{"accountID":"A","placement":"INBOX","id":"42"}"#
+        let calls = [
+            call("get-first", .get, at: 1, request: request, response: #"{"askId":"first"}"#),
+            call("wait-first", .awaitAsk, at: 2, request: #"{"askId":"first"}"#),
+            call("get-second", .get, at: 3, request: request, response: #"{"askId":"second"}"#),
+            call("wait-second", .awaitAsk, at: 4, request: #"{"askId":"second"}"#),
+            call("unlinked-read", .get, at: 5, request: request)
+        ]
+        for mode in [AccessLogMode.zen, .monk] {
+            let timeline = AccessLogTimeline(entries: calls, visibleIDs: Set(calls.map(\.id)), mode: mode, expanded: nil, direction: .down)
+            #expect(timeline.rows.count == 3)
+            #expect(Set(timeline.focusedRow("wait-first")?.group?.calls.map(\.id) ?? []) == ["get-first", "wait-first"])
+            #expect(Set(timeline.focusedRow("wait-second")?.group?.calls.map(\.id) ?? []) == ["get-second", "wait-second"])
+            #expect(timeline.focusedRow("unlinked-read")?.group == nil)
+        }
+    }
+
+    @Test func groupedReadsShowRecordedBodyAccess() {
+        let request = #"{"accountID":"A","placement":"INBOX","id":"42"}"#
+        let calls = [
+            call("earlier", .get, at: 1, request: request, response: #"{"bodyAccess":"granted"}"#),
+            call("latest", .get, at: 2, request: request,
+                 response: #"{"bodyAccess":"sanitized","subjectAccess":"granted","attachmentAccess":"granted"}"#)
+        ]
+        let timeline = AccessLogTimeline(entries: calls, visibleIDs: ["earlier", "latest"],
+                                         mode: .zen, expanded: nil, direction: .down)
+        #expect(timeline.rows.first?.group?.outcome?.title == "Body sanitized")
+    }
+
+    @Test func filteredSearchRunsKeepBoundariesAndCountReturnedResults() {
+        let calls = [
+            call("a", .search, at: 1, response: #"{"count":2}"#),
+            call("b", .search, at: 2, response: #"{"count":3}"#),
+            call("separator", .get, at: 3),
+            call("c", .search, at: 4, response: #"{"count":1}"#)
+        ]
+        let timeline = AccessLogTimeline(entries: calls, visibleIDs: ["a", "b", "c"], mode: .zen, expanded: nil, direction: .down)
+        #expect(timeline.rows.map(\.id) == ["c", "b"])
+        #expect(timeline.rows.last?.group?.resultSummary == "5 results")
+    }
+
+    @Test func diagnosticCopyOmitsRecordedMailAndErrorText() {
+        let entry = AuditEntry(
+            kind: .get, agentID: "private agent ID", agentName: "private agent",
+            detail: "private subject", requestSummary: "private request",
+            responseSummary: "private response", outcome: .error("private error")
+        )
+        let copy = AccessLogFormat.diagnosticCopy([entry])
+        #expect(copy.contains("get · Failed"))
+        #expect(!copy.contains("private"))
+    }
+
+    @Test func auditRangesOmitSharedClockComponents() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        func date(_ minute: Int, _ second: Int) throws -> Date {
+            try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 1, minute: minute, second: second)))
+        }
+        let start = try date(40, 10)
+        let finish = try date(40, 12)
+        #expect(AccessLogTime.range(start, finish, now: finish, calendar: calendar) == "10 Dec, 01:40:10 – 12")
+        let earlier = try date(39, 37)
+        let nextMinute = try date(40, 1)
+        #expect(AccessLogTime.range(earlier, nextMinute, now: finish, calendar: calendar) == "10 Dec, 01:39:37 – 40:01")
+    }
+
+    private func call(_ id: String, _ kind: AuditKind, at seconds: TimeInterval,
+                      agent: String = "A", request: String = "", response: String = "") -> AuditEntry {
+        AuditEntry(
+            id: id, kind: kind, agentID: agent, agentName: "Agent",
+            at: Date(timeIntervalSince1970: seconds), finishedAt: Date(timeIntervalSince1970: seconds + 2),
+            requestSummary: request, responseSummary: response
+        )
+    }
+
+    @Test func entriesForAgentIncludesOnlySelectedExistingCallsInLogOrder() {
+        let entries = [
+            AuditEntry(id: "new", kind: .get, agentID: "a", agentName: "Agent"),
+            AuditEntry(id: "middle", kind: .list, agentID: "a", agentName: "Agent"),
+            AuditEntry(id: "old", kind: .status, agentID: "a", agentName: "Agent")
+        ]
+        let selected = AccessLogFormat.entriesForAgent(entries, selectedIDs: ["old", "new", "deleted"])
+        #expect(selected.map(\.id) == ["new", "old"])
+        #expect(AccessLogFormat.entriesForAgent(entries, selectedIDs: []).isEmpty)
+    }
+
+    @Test func copyForAgentIncludesRecordedRequestsAndResponsesInOrder() {
+        let entries = [
+            AuditEntry(
+                kind: .get,
+                agentID: "a",
+                agentName: "Example agent",
+                at: Date(timeIntervalSince1970: 0),
+                requestSummary: #"{"id":"one"}"#,
+                responseSummary: "{\n  \"body\": \"example\"\n}"
+            ),
+            AuditEntry(
+                kind: .getAttachment,
+                agentID: "a",
+                agentName: "Example agent",
+                at: Date(timeIntervalSince1970: 1),
+                requestSummary: "{}",
+                responseSummary: ""
+            )
+        ]
+        #expect(AccessLogFormat.copyForAgent(entries) == """
+        1970-01-01T00:00:00Z · Example agent · get
+        Request: {"id":"one"}
+        Response: {
+          "body": "example"
+        }
+
+        1970-01-01T00:00:01Z · Example agent · get_attachment
+        Request: {}
+        Response: (not recorded)
+        """)
+        #expect(AccessLogFormat.copyForAgent([]).isEmpty)
+    }
+
+    @Test func copyForAgentMarksMissingRequestWithoutInventingData() {
+        let entry = AuditEntry(
+            kind: .status,
+            agentID: "a",
+            agentName: "Agent",
+            at: Date(timeIntervalSince1970: 0),
+            responseSummary: #"{"status":"ready"}"#
+        )
+        #expect(AccessLogFormat.copyForAgent([entry]).contains("Request: (not recorded)"))
+        #expect(AccessLogFormat.copyForAgent([entry]).contains(#"Response: {"status":"ready"}"#))
+    }
+
     @Test func emptyJSONObjectHasNoPrettyPairs() {
         #expect(AccessLogFormat.jsonPairs("{}")?.isEmpty == true)
         #expect(AccessLogFormat.jsonPairs("{ }")?.isEmpty == true)
