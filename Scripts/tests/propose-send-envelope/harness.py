@@ -22,6 +22,20 @@ CLIENT_SOCKET_BUDGET = 70
 HARD_TIMEOUT = 3600.0
 
 
+def _queue_full_payload(proposal_id: str, entry: dict) -> dict:
+    oldest = entry.get("oldestExpiresAt", entry["expiresAt"])
+    return {
+        "outcome": "queue_full",
+        "proposalId": proposal_id,
+        "retryAfterSeconds": int(entry.get("retryAfterSeconds", 1)),
+        "oldestExpiresAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(oldest)),
+        "message": (
+            "MailGent already has 50 requests waiting for the user. "
+            "Wait and retry — do not treat this as blocked."
+        ),
+    }
+
+
 def tool_text_payload(rpc: dict) -> dict:
     """Decode MCP tools/call result content[0].text JSON."""
     result = rpc.get("result") or {}
@@ -285,6 +299,8 @@ class ScriptedProposeMailGent:
                 return _with_attachments({"outcome": "cancelled"}, entry)
             if entry["decision"] == "openInMail":
                 return _with_attachments({"outcome": "opened_in_mail"}, entry)
+            if entry["decision"] == "queue_full":
+                return _queue_full_payload(proposal_id, entry)
             remaining = max(0.0, entry["expiresAt"] - time.time())
             wait = min(soft, remaining) if remaining else soft
             if self.send_delay > 0:
@@ -317,6 +333,8 @@ class ScriptedProposeMailGent:
                 return _with_attachments({"outcome": "cancelled"}, entry)
             if entry["decision"] == "openInMail":
                 return _with_attachments({"outcome": "opened_in_mail"}, entry)
+            if entry["decision"] == "queue_full":
+                return _queue_full_payload(proposal_id, entry)
             return _with_attachments({
                 "status": "awaiting_user",
                 "proposalId": proposal_id,
@@ -333,6 +351,9 @@ class ScriptedProposeMailGent:
             if entry is None or entry["decision"] is not None or entry["expired"]:
                 return False
             self._mark_decision_locked(entry, decision)
+            if decision == "queue_full":
+                entry["retryAfterSeconds"] = 120
+                entry["oldestExpiresAt"] = entry["expiresAt"]
             return True
 
     def _mark_decision_locked(self, entry: dict[str, Any], decision: str) -> None:

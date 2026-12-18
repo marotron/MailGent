@@ -172,6 +172,32 @@ import Testing
         #expect(result != .expired)
     }
 
+    @Test func resolveQueueFullWakesWaiterAndSurvivesLateAwait() async {
+        let registry = PendingAskRegistry(sleep: hangUntilCancelledSleep)
+        guard case let .created(id, _, _) = registry.submit(makeRequest()) else {
+            Issue.record("expected created")
+            return
+        }
+        let oldest = Date(timeIntervalSince1970: 4_600)
+        async let wait = registry.awaitDecision(askId: id, agentID: "agent-1", softTimeout: 60)
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        #expect(
+            registry.resolve(
+                askId: id,
+                decision: .queueFull(retryAfterSeconds: 3421, oldestExpiresAt: oldest)
+            )
+        )
+        let result = await wait
+        #expect(result == .queueFull(retryAfterSeconds: 3421, oldestExpiresAt: oldest))
+        #expect(result != .block(fields: ["Body"]))
+        #expect(result != .dismissed)
+        #expect(
+            await registry.awaitDecision(askId: id, agentID: "agent-1", softTimeout: 1)
+                == .queueFull(retryAfterSeconds: 3421, oldestExpiresAt: oldest)
+        )
+        #expect(registry.lookupTerminal(agentID: "agent-1", request: makeRequest()) == nil)
+    }
+
     @Test func lookupTerminalReturnsOnlyAllowLease() {
         let registry = PendingAskRegistry(sleep: immediateSleep)
         let request = makeRequest()
@@ -187,6 +213,7 @@ import Testing
             (.block, "m-block"),
             (.dismissed, "m-dismissed"),
             (.superseded, "m-superseded"),
+            (.queueFull(retryAfterSeconds: 30, oldestExpiresAt: Date(timeIntervalSince1970: 2_000)), "m-queue"),
         ]
         for (decision, messageID) in nonAllow {
             let other = makeRequest(messageID: messageID)

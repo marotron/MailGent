@@ -8,6 +8,17 @@ Release section headings use semver only (`## [0.4.0]`). **alpha** stays in READ
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-18
+
+### Added
+
+- Menu bar **Needs your action**: when the section is collapsed, the header line keeps **Needs your action** and the chevron, and the total count is replaced by the same count chips — dark for expired Asks, red and green for live Asks. When the section is expanded, a row of compact full-width buttons sits under the header. **Close expired** appears only when expired Ask rows exist, with a dark count chip; **Block all** and **Allow all** appear only when live Asks exist, with red and green count chips. Hovering a bulk button reverses that button and the matching row buttons (**Close**, **Block**, or **Allow**); the count chips stay solid. **Close expired** and **Block all** run immediately. **Allow all** first shows **Allow all N pending Asks?** with **Each agent gets its requested access. Remember follows Settings, same as a single-row Allow.** plus **Cancel** and **Allow all**. Propose-send rows are never bulk-decided.
+- MailGent keeps at most 50 pending human-action rows (live Asks, live propose-send confirms, and lingering expired Asks). A new request first closes the oldest expired Ask rows as needed. When all 50 are live, no 51st window opens; `await_ask` / `await_propose_send` return `{ outcome: "queue_full", retryAfterSeconds, oldestExpiresAt, message }` telling the agent to wait and retry. `queue_full` is not Block, Cancel, or dismissed, and it never writes Remember.
+
+### Fixed
+
+- Menu bar **Needs your action** count chips: each red, green, and dark chip keeps a thin outline, and that outline uses the menu surface colour behind **Close expired**, **Block all**, **Allow all**, and the collapsed **Needs your action** header.
+
 ## [0.29.0] - 2026-12-15
 
 ### Added

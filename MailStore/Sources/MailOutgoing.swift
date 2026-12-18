@@ -74,7 +74,7 @@ public struct SendProposal: Equatable, Sendable {
 }
 
 /// User choice on a send proposal. Distinct from Ask Allow/Block.
-public enum SendProposalDecision: String, Equatable, Sendable {
+public enum SendProposalDecision: Equatable, Sendable {
     case send
     case openInMail
     case cancel
@@ -82,6 +82,8 @@ public enum SendProposalDecision: String, Equatable, Sendable {
     case reviseRequested
     /// Human pinned passages and asked the agent to look. Not a send and not a cancel.
     case attentionRequested
+    /// Pending human-action queue is full. Not a cancel; agent should wait and retry.
+    case queueFull(retryAfterSeconds: Int, oldestExpiresAt: Date)
 }
 
 /// How to hand the message to Mail.app after confirmation.

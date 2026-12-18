@@ -1162,6 +1162,27 @@ public struct LoopbackMCPServer {
                 )
                 return try jsonString(payload)
             }
+            if case let .queueFull(retryAfterSeconds, oldestExpiresAt) = decision {
+                let payload = Self.queueFullPayload(
+                    idKey: "proposalId",
+                    id: proposalId,
+                    retryAfterSeconds: retryAfterSeconds,
+                    oldestExpiresAt: oldestExpiresAt
+                )
+                host.audit?.append(
+                    AuditEntry(
+                        kind: .awaitProposeSend,
+                        agentID: agent.id,
+                        agentName: agent.name,
+                        detail: "queue_full · \(proposalId)",
+                        at: started,
+                        finishedAt: Date(),
+                        requestSummary: request,
+                        responseSummary: AuditJSON.json(payload)
+                    )
+                )
+                return try jsonString(payload)
+            }
             guard host.pendingProposals.claimDelivery(id: proposalId) else {
                 // Only echo a successful outcome when deliver actually completed.
                 if host.pendingProposals.isDeliverySucceeded(id: proposalId) {
@@ -1208,6 +1229,7 @@ public struct LoopbackMCPServer {
         case .openInMail: "opened_in_mail"
         case .reviseRequested: "revise_requested"
         case .attentionRequested: "attention_requested"
+        case .queueFull: "queue_full"
         }
     }
 
@@ -1371,6 +1393,27 @@ public struct LoopbackMCPServer {
                 )
             )
             return try jsonString(payload)
+
+        case let .queueFull(retryAfterSeconds, oldestExpiresAt):
+            let payload = Self.queueFullPayload(
+                idKey: "askId",
+                id: askId,
+                retryAfterSeconds: retryAfterSeconds,
+                oldestExpiresAt: oldestExpiresAt
+            )
+            host.audit?.append(
+                AuditEntry(
+                    kind: .awaitAsk,
+                    agentID: agent.id,
+                    agentName: agent.name,
+                    detail: "queue_full · \(askId)",
+                    at: started,
+                    finishedAt: Date(),
+                    requestSummary: request,
+                    responseSummary: AuditJSON.json(payload)
+                )
+            )
+            return try jsonString(payload)
         }
     }
 
@@ -1408,7 +1451,36 @@ public struct LoopbackMCPServer {
         if let agentPayload {
             return agentPayload.dictionary()
         }
+        if case let .queueFull(retryAfterSeconds, oldestExpiresAt) = decision {
+            return queueFullPayload(
+                idKey: nil,
+                id: nil,
+                retryAfterSeconds: retryAfterSeconds,
+                oldestExpiresAt: oldestExpiresAt
+            )
+        }
         return ["outcome": outcomeKey(decision)]
+    }
+
+    private static func queueFullPayload(
+        idKey: String?,
+        id: String?,
+        retryAfterSeconds: Int,
+        oldestExpiresAt: Date
+    ) -> [String: Any] {
+        let clock = DateFormatter()
+        clock.dateFormat = "HH:mm"
+        var payload: [String: Any] = [
+            "outcome": "queue_full",
+            "retryAfterSeconds": retryAfterSeconds,
+            "oldestExpiresAt": iso8601(oldestExpiresAt),
+            "message":
+                "MailGent already has 50 requests waiting for the user. The oldest expires at \(clock.string(from: oldestExpiresAt)). Wait and retry — do not treat this as blocked."
+        ]
+        if let idKey, let id {
+            payload[idKey] = id
+        }
+        return payload
     }
 
     private static func attachmentMetadata(_ attachments: [StagedMailAttachment]) -> [[String: Any]] {
@@ -1454,6 +1526,32 @@ public struct LoopbackMCPServer {
                     agentID: agent.id,
                     agentName: agent.name,
                     detail: "\(Self.outcomeKey(decision)) · \(detail)",
+                    at: started,
+                    finishedAt: Date(),
+                    requestSummary: request,
+                    responseSummary: AuditJSON.json(payload)
+                )
+            )
+            return try jsonString(payload)
+
+        case .queueFull:
+            let payload: [String: Any]
+            if case let .queueFull(retryAfterSeconds, oldestExpiresAt) = decision {
+                payload = Self.queueFullPayload(
+                    idKey: "proposalId",
+                    id: proposal.id,
+                    retryAfterSeconds: retryAfterSeconds,
+                    oldestExpiresAt: oldestExpiresAt
+                )
+            } else {
+                payload = ["outcome": "queue_full"]
+            }
+            host.audit?.append(
+                AuditEntry(
+                    kind: .awaitProposeSend,
+                    agentID: agent.id,
+                    agentName: agent.name,
+                    detail: "queue_full · \(detail)",
                     at: started,
                     finishedAt: Date(),
                     requestSummary: request,
@@ -2017,7 +2115,7 @@ public struct LoopbackMCPServer {
             [
                 "name": "await_ask",
                 "description":
-                    "Soft-wait for a pending Conditional Ask from get / get_attachment. Pass askId from the awaiting_user ack. Optional timeout seconds (default 25, clamped 1…120, never longer than the remaining hard deadline) — keep under the client socket budget (e.g. ≤25 for ~30s urllib). Returns { outcome: allow | block | expired | superseded | dismissed }, or { status: awaiting_user, … } if the human has not decided yet within the soft wait — call again. After allow, re-call get / get_attachment (await_ask never returns body). Close / ⌘W is dismissed (not block); hard timeout is expired — neither writes Remember. Unknown askId errors. Never auto-allows or auto-blocks on soft timeout.",
+                    "Soft-wait for a pending Conditional Ask from get / get_attachment. Pass askId from the awaiting_user ack. Optional timeout seconds (default 25, clamped 1…120, never longer than the remaining hard deadline) — keep under the client socket budget (e.g. ≤25 for ~30s urllib). Returns { outcome: allow | block | expired | superseded | dismissed | queue_full }, or { status: awaiting_user, … } if the human has not decided yet within the soft wait — call again. After allow, re-call get / get_attachment (await_ask never returns body). Close / ⌘W is dismissed (not block); hard timeout is expired — neither writes Remember. queue_full means MailGent already has 50 pending requests and none are expired: wait retryAfterSeconds and retry; do not treat it as blocked. Unknown askId errors. Never auto-allows or auto-blocks on soft timeout.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -2047,7 +2145,7 @@ public struct LoopbackMCPServer {
             [
                 "name": "propose_send",
                 "description":
-                    "Propose a message for human confirmation. Settings must allow proposing send; attachments require permission for this local agent and paths relative to the single approved folder or absolute paths within it (suggested: ~/MailGent/Attachments; expand ~ to the macOS home directory). Optional attachments are copied and hashed before review. Returns status preparing_attachments or awaiting_user with proposalId; call await_propose_send with that same ID and do not retry while waiting or handing off. Apple Mail builds and sends the message; outcome send means handoff, not proof of delivery. A delivery_unknown status means check Mail before retrying. The human can remove attachments and ask for revision or attention; revise with revises.proposalId. No reply threading. Body may include allowlisted {{mg:name}} secret-constant placeholders. Optional experimental context requires Settings → Experimental → Propose-send context thread.",
+                    "Propose a message for human confirmation. Settings must allow proposing send; attachments require permission for this local agent and paths relative to the single approved folder or absolute paths within it (suggested: ~/MailGent/Attachments; expand ~ to the macOS home directory). Optional attachments are copied and hashed before review. Returns status preparing_attachments or awaiting_user with proposalId; call await_propose_send with that same ID and do not retry while waiting or handing off. If await_propose_send returns queue_full, MailGent already has 50 pending requests: wait retryAfterSeconds and retry — do not treat it as cancelled. Apple Mail builds and sends the message; outcome send means handoff, not proof of delivery. A delivery_unknown status means check Mail before retrying. The human can remove attachments and ask for revision or attention; revise with revises.proposalId. No reply threading. Body may include allowlisted {{mg:name}} secret-constant placeholders. Optional experimental context requires Settings → Experimental → Propose-send context thread.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -2121,7 +2219,7 @@ public struct LoopbackMCPServer {
             [
                 "name": "await_propose_send",
                 "description":
-                    "Soft-wait for a pending propose_send proposal. Pass proposalId from propose_send. Optional timeout seconds (default 60, clamped 1…120). Status preparing_attachments, awaiting_user, or handing_off means keep waiting with the same ID; attachment_preparation_failed means no handoff occurred. delivery_unknown means Apple Mail may have completed the handoff: check Mail and do not retry automatically. Outcomes send, opened_in_mail, cancelled, expired, revise_requested, or attention_requested retain their existing meanings. Send is a Mail handoff, not proof of delivery. Revision outcomes require propose_send with revises.proposalId. Unknown proposalId errors.",
+                    "Soft-wait for a pending propose_send proposal. Pass proposalId from propose_send. Optional timeout seconds (default 60, clamped 1…120). Status preparing_attachments, awaiting_user, or handing_off means keep waiting with the same ID; attachment_preparation_failed means no handoff occurred. delivery_unknown means Apple Mail may have completed the handoff: check Mail and do not retry automatically. Outcomes send, opened_in_mail, cancelled, expired, revise_requested, attention_requested, or queue_full retain their existing meanings. queue_full means the pending queue is full: wait retryAfterSeconds and retry; do not treat it as cancelled. Send is a Mail handoff, not proof of delivery. Revision outcomes require propose_send with revises.proposalId. Unknown proposalId errors.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [

@@ -14,10 +14,14 @@ struct PendingAskSummary: Equatable, Sendable {
     let kind: PendingUserActionKind
     /// Hard timeout passed with no answer. Stays listed until the window is closed.
     var isExpired = false
+    var expiresAt: Date = .distantFuture
 }
 
 /// Concurrent human-action prompts (Ask + propose-send) in stable registration order.
 struct PendingAskState: Equatable, Sendable {
+    /// Combined live Asks, live propose-sends, and lingering expired rows.
+    static let capacity = 50
+
     private(set) var summaries: [PendingAskSummary] = []
     private(set) var selectedID: String?
 
@@ -27,7 +31,8 @@ struct PendingAskState: Equatable, Sendable {
         id: String,
         agent: String,
         subject: String,
-        kind: PendingUserActionKind = .ask
+        kind: PendingUserActionKind = .ask,
+        expiresAt: Date = .distantFuture
     ) {
         let trimmed = subject.trimmingCharacters(in: .whitespacesAndNewlines)
         summaries.append(
@@ -35,12 +40,41 @@ struct PendingAskState: Equatable, Sendable {
                 id: id,
                 agent: agent,
                 subject: trimmed.isEmpty ? "(no subject)" : trimmed,
-                kind: kind
+                kind: kind,
+                expiresAt: expiresAt
             )
         )
         if selectedID == nil {
             selectedID = id
         }
+    }
+
+    /// Expired Ask IDs to close so a new request can be admitted.
+    /// Empty when already under capacity. `nil` when the queue is full of live items.
+    func evictionIDsToAdmit() -> [String]? {
+        guard count >= Self.capacity else { return [] }
+        var ids: [String] = []
+        var remaining = count
+        for summary in summaries where summary.kind == .ask && summary.isExpired {
+            guard remaining >= Self.capacity else { break }
+            ids.append(summary.id)
+            remaining -= 1
+        }
+        return remaining >= Self.capacity ? nil : ids
+    }
+
+    /// Earliest hard deadline among rows that are still live.
+    func earliestLiveDeadline() -> Date? {
+        summaries.lazy.filter { !$0.isExpired }.map(\.expiresAt).min()
+    }
+
+    func queueFullRetry(
+        now: Date = Date(),
+        fallbackSeconds: TimeInterval
+    ) -> (retryAfterSeconds: Int, oldestExpiresAt: Date) {
+        let deadline = earliestLiveDeadline() ?? now.addingTimeInterval(fallbackSeconds)
+        let seconds = max(1, Int(ceil(deadline.timeIntervalSince(now))))
+        return (seconds, deadline)
     }
 
     /// Raises one request in the list. Does not Allow or Block it.
@@ -97,6 +131,10 @@ struct AccessRequestMenu: Equatable, Sendable {
     let rows: [Row]
     /// Spoken count, e.g. "1 item needs your action". Nil when the section is hidden.
     let accessibilityPhrase: String?
+    let expiredCount: Int
+    let liveAskCount: Int
+    let expiredAskIDs: [String]
+    let liveAskIDs: [String]
 
     static func project(_ state: PendingAskState) -> AccessRequestMenu {
         let rows = state.summaries.map { summary in
@@ -108,11 +146,21 @@ struct AccessRequestMenu: Equatable, Sendable {
                 isExpired: summary.isExpired
             )
         }
+        let expiredAskIDs = state.summaries.compactMap { summary -> String? in
+            summary.kind == .ask && summary.isExpired ? summary.id : nil
+        }
+        let liveAskIDs = state.summaries.compactMap { summary -> String? in
+            summary.kind == .ask && !summary.isExpired ? summary.id : nil
+        }
         return AccessRequestMenu(
             isVisible: state.count > 0,
             count: state.count,
             rows: rows,
-            accessibilityPhrase: phrase(for: state.count)
+            accessibilityPhrase: phrase(for: state.count),
+            expiredCount: expiredAskIDs.count,
+            liveAskCount: liveAskIDs.count,
+            expiredAskIDs: expiredAskIDs,
+            liveAskIDs: liveAskIDs
         )
     }
 
@@ -147,9 +195,10 @@ final class AskQueueIndicator: ObservableObject {
         id: String,
         agent: String,
         subject: String,
-        kind: PendingUserActionKind = .ask
+        kind: PendingUserActionKind = .ask,
+        expiresAt: Date = .distantFuture
     ) {
-        pending.register(id: id, agent: agent, subject: subject, kind: kind)
+        pending.register(id: id, agent: agent, subject: subject, kind: kind, expiresAt: expiresAt)
         syncDockBadge()
     }
 

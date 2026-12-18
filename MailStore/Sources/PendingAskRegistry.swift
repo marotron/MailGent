@@ -14,6 +14,7 @@ public enum PendingAskAwaitResult: Equatable, Sendable {
     case expired
     case superseded
     case dismissed
+    case queueFull(retryAfterSeconds: Int, oldestExpiresAt: Date)
     case unknown
 }
 
@@ -24,6 +25,8 @@ public enum PendingAskDecision: Equatable, Sendable {
     case superseded
     /// Traffic-light / ⌘W close — not Block; never Remember-cached.
     case dismissed
+    /// Queue at capacity with no expired rows to evict. Not Block; never Remember-cached.
+    case queueFull(retryAfterSeconds: Int, oldestExpiresAt: Date)
 }
 
 /// Request fingerprint inputs for conditional Ask dedupe + lease.
@@ -79,6 +82,7 @@ public final class PendingAskRegistry: @unchecked Sendable {
         case expired
         case superseded
         case dismissed
+        case queueFull(retryAfterSeconds: Int, oldestExpiresAt: Date)
     }
 
     private struct Lease {
@@ -260,6 +264,11 @@ public final class PendingAskRegistry: @unchecked Sendable {
             entry.terminal = .superseded
         case .dismissed:
             entry.terminal = .dismissed
+        case let .queueFull(retryAfterSeconds, oldestExpiresAt):
+            entry.terminal = .queueFull(
+                retryAfterSeconds: retryAfterSeconds,
+                oldestExpiresAt: oldestExpiresAt
+            )
         }
         entry.terminalAt = now()
         let waiters = entry.waiters
@@ -271,6 +280,8 @@ public final class PendingAskRegistry: @unchecked Sendable {
         case .block: .block(fields: fields)
         case .superseded: .superseded
         case .dismissed: .dismissed
+        case let .queueFull(retryAfterSeconds, oldestExpiresAt):
+            .queueFull(retryAfterSeconds: retryAfterSeconds, oldestExpiresAt: oldestExpiresAt)
         }
         entries[askId] = entry
         cancelExpiryTaskLocked(id: askId)
@@ -542,6 +553,8 @@ public final class PendingAskRegistry: @unchecked Sendable {
         case .expired: .expired
         case .superseded: .superseded
         case .dismissed: .dismissed
+        case let .queueFull(retryAfterSeconds, oldestExpiresAt):
+            .queueFull(retryAfterSeconds: retryAfterSeconds, oldestExpiresAt: oldestExpiresAt)
         }
     }
 

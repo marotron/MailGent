@@ -409,6 +409,8 @@ public final class PendingProposalRegistry: @unchecked Sendable {
             if let payload { entry.agentPayload = payload }
         case .cancel, .openInMail:
             entry.agentPayload = payload
+        case .queueFull:
+            break
         }
         let terminalInstant = now()
         entry.terminalAt = terminalInstant

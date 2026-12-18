@@ -1807,6 +1807,13 @@ final class AgentBridge {
             _ = host.pendingAsks.resolve(askId: askId, decision: .superseded)
         case .dismissed:
             _ = host.pendingAsks.resolve(askId: askId, decision: .dismissed)
+        case .queueFull:
+            let retry = finish.retryAfterSeconds ?? 1
+            let oldest = finish.oldestExpiresAt ?? Date()
+            _ = host.pendingAsks.resolve(
+                askId: askId,
+                decision: .queueFull(retryAfterSeconds: retry, oldestExpiresAt: oldest)
+            )
         }
     }
 

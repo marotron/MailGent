@@ -981,6 +981,7 @@ struct LoopbackMCPServerTests {
             case .block: "block"
             case .superseded: "superseded"
             case .dismissed: "dismissed"
+            case .queueFull: "queue_full"
             }
             #expect(payload["outcome"] as? String == outcome)
             #expect(env.audit.entries().contains {
@@ -1016,6 +1017,36 @@ struct LoopbackMCPServerTests {
         #expect(expiredPayload["outcome"] as? String == "expired")
         #expect(clockEnv.audit.entries().contains {
             $0.kind == .awaitAsk && $0.detail.hasPrefix("expired")
+        })
+    }
+
+    @Test func awaitAskQueueFullReturnsRetryGuidance() async throws {
+        let env = try LoopbackFixture(
+            grantFields: Self.askBodyGrantFields,
+            allowConditionalAccessPrompts: true
+        )
+        defer { env.remove() }
+        let ack = try await Self.getAskAck(env)
+        let askId = try #require(ack["askId"] as? String)
+        let oldest = Date(timeIntervalSince1970: 4_600)
+        #expect(
+            env.server.host.pendingAsks.resolve(
+                askId: askId,
+                decision: .queueFull(retryAfterSeconds: 3421, oldestExpiresAt: oldest)
+            )
+        )
+        let payload = try await Self.awaitAskPayload(
+            env.server,
+            credential: env.credential,
+            askId: askId,
+            timeout: 1
+        )
+        #expect(payload["outcome"] as? String == "queue_full")
+        #expect(payload["askId"] as? String == askId)
+        #expect(payload["retryAfterSeconds"] as? Int == 3421)
+        #expect((payload["message"] as? String)?.contains("Wait and retry") == true)
+        #expect(env.audit.entries().contains {
+            $0.kind == .awaitAsk && $0.detail.hasPrefix("queue_full")
         })
     }
 

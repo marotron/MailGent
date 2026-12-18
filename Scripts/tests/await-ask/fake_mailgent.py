@@ -212,6 +212,21 @@ def self_check() -> int:
         return _fail("dismissed re-get did not open new ask", open_d2)
     report["cases"].append({"name": "dismissed", "ok": True})
 
+    # --- E5c: queue_full is not block / dismissed ---
+    script_full = ScriptedAskMailGent()
+    open_q = script_full.open_get(
+        {"accountID": ACCOUNT_ID, "placement": PLACEMENT, "id": MESSAGE_ID}
+    )
+    ask_q = open_q["askId"]
+    if not script_full.resolve(ask_q, "queue_full"):
+        return _fail("resolve queue_full failed")
+    queued = script_full.await_ask({"askId": ask_q, "timeout": 1})
+    if queued.get("outcome") != "queue_full":
+        return _fail("expected queue_full outcome", queued)
+    if "retryAfterSeconds" not in queued or "Wait and retry" not in str(queued.get("message", "")):
+        return _fail("queue_full missing retry guidance", queued)
+    report["cases"].append({"name": "queue_full", "ok": True})
+
     # --- E6: unknown askId ---
     script3 = ScriptedAskMailGent()
     unknown = script3.await_ask({"askId": "does-not-exist", "timeout": 1})
