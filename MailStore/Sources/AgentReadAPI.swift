@@ -13,12 +13,14 @@ public enum ConditionalAccessPromptOutcome: String, Sendable, Codable {
     case block
     case recheck
     case dismissed
+    /// Pending human-action queue is full. Not Block; never Remember-cached.
+    case queueFull
 
     public var decision: ConditionalAccessDecision? {
         switch self {
         case .allow: return .allow
         case .block: return .block
-        case .recheck, .dismissed: return nil
+        case .recheck, .dismissed, .queueFull: return nil
         }
     }
 }
@@ -27,19 +29,34 @@ public enum ConditionalAccessPromptOutcome: String, Sendable, Codable {
 public struct ConditionalAccessPromptFinish: Sendable, Equatable {
     public let outcome: ConditionalAccessPromptOutcome
     public let rememberThisDecision: Bool
+    public let retryAfterSeconds: Int?
+    public let oldestExpiresAt: Date?
 
     public init(
         outcome: ConditionalAccessPromptOutcome,
-        rememberThisDecision: Bool = true
+        rememberThisDecision: Bool = true,
+        retryAfterSeconds: Int? = nil,
+        oldestExpiresAt: Date? = nil
     ) {
         self.outcome = outcome
         self.rememberThisDecision = rememberThisDecision
+        self.retryAfterSeconds = retryAfterSeconds
+        self.oldestExpiresAt = oldestExpiresAt
     }
 
     public static let allow = Self(outcome: .allow)
     public static let block = Self(outcome: .block)
     public static let recheck = Self(outcome: .recheck, rememberThisDecision: false)
     public static let dismissed = Self(outcome: .dismissed, rememberThisDecision: false)
+
+    public static func queueFull(retryAfterSeconds: Int, oldestExpiresAt: Date) -> Self {
+        Self(
+            outcome: .queueFull,
+            rememberThisDecision: false,
+            retryAfterSeconds: retryAfterSeconds,
+            oldestExpiresAt: oldestExpiresAt
+        )
+    }
 
     public static func allow(remember: Bool) -> Self {
         Self(outcome: .allow, rememberThisDecision: remember)
@@ -600,6 +617,14 @@ public struct AgentReadAPI {
             )
         case .dismissed:
             _ = pendingAsks.resolve(askId: pending.askId, decision: .dismissed)
+            return nil
+        case .queueFull:
+            let expiresAt = pending.expiresAt
+            let retry = max(1, Int(ceil(expiresAt.timeIntervalSinceNow)))
+            _ = pendingAsks.resolve(
+                askId: pending.askId,
+                decision: .queueFull(retryAfterSeconds: retry, oldestExpiresAt: expiresAt)
+            )
             return nil
         }
     }

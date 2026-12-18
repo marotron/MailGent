@@ -47,13 +47,38 @@ python3 Scripts/tests/propose-send-envelope/fake_mailgent.py --self-check
 
 When changing MCP tools or propose/await behaviour, update this tester **and** the matching `Scripts/tests/*` harness.
 
+## Agent API
+
+While the tester is running it also listens on loopback `http://127.0.0.1:8789` (override with `MAILGENT_TESTER_CONTROL_PORT`). The connection bar shows **Agent API:** with that URL. Bind is local only. The Bearer is never returned.
+
+The GUI stays in sync: API connect/call updates the same tool list, response pane, and History.
+
+```bash
+# Health (no Bearer in the response)
+curl -s http://127.0.0.1:8789/health
+
+# Connect using MAILGENT_BEARER, a Bearer already entered in the GUI, or the JSON body
+curl -s -X POST http://127.0.0.1:8789/connect -H 'Content-Type: application/json' -d '{}'
+
+# Call a tool. If the tester is not connected yet, it connects first.
+# await_ask / await_propose_send fill last askId / proposalId and the usual soft timeouts when omitted.
+curl -s -X POST http://127.0.0.1:8789/call -H 'Content-Type: application/json' \
+  -d '{"name":"status","arguments":{}}'
+
+curl -s http://127.0.0.1:8789/tools
+curl -s http://127.0.0.1:8789/session
+curl -s -X POST http://127.0.0.1:8789/clear
+```
+
+`POST /call` can take longer than 30s (`await_ask` default 25). Use a client timeout of at least 140s. `/session` includes request arguments and response payloads, which can contain mail content.
+
 ## Flow
 
 The connection bar shows **Target MailGent**, taken from this checkout's version, even before connecting. After connecting, the status separately shows the server's reported version. The target identifies the checkout the tester accompanies; it is not an enforced compatibility check.
 
 1. Connect → `initialize` + `tools/list` (live tool list; no hardcoded allow-list).
 2. Pick a tool → edit schema fields and/or Raw JSON → Call.
-3. Soft timeout defaults: `await_ask` **25**, `await_propose_send` **60**. HTTP client budget is at least ~35s (soft + 10). `await_ask` terminals: `allow` | `block` | `expired` | `superseded` | `dismissed` (close / ⌘W).
+3. Soft timeout defaults: `await_ask` **25**, `await_propose_send` **60**. HTTP client budget is at least ~35s (soft + 10). `await_ask` terminals: `allow` | `block` | `expired` | `superseded` | `dismissed` (close / ⌘W) | `queue_full` (50 pending, wait `retryAfterSeconds` and retry — not Block). `await_propose_send` can also return `queue_full` with the same retry fields.
 4. `list` / `search` / `list_new` render a hit list: **Get** fires `get` immediately; **Fill** only seeds args; **Open** calls `open_in_mail`. Double-click a row = Get. `list` / `search` schema fields include optional `accountID` / `placement` / `limit` / `cursor` (scope one account before calling a quiet inbox “stale”). `status` / `update` include grant-filtered `accounts[].newestMessageDate` for per-inbox freshness.
 5. Identicons on account / message / ask IDs (same seed → same face) so you can match the Ask dialog’s account prefix at a glance.
 6. Shortcuts: Status · List · List new · Search… · Update · Await ask (last `askId`) · Propose send · Propose with attachments… · Await propose (last `proposalId`). The attachment shortcut is enabled only when the connected server advertises an `attachments` argument; it fills the form without sending. Use synthetic files in an allowed attachment root and a controlled recipient, and review the arguments before calling.

@@ -1,8 +1,11 @@
+mod control_api;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
+use tauri::Manager;
 
-const DEFAULT_URL: &str = "http://127.0.0.1:8788/mcp";
+pub(crate) const DEFAULT_URL: &str = "http://127.0.0.1:8788/mcp";
 const DEFAULT_HTTP_TIMEOUT_SECS: u64 = 35;
 const PROTOCOL_VERSION: &str = "2025-03-26";
 
@@ -32,7 +35,7 @@ pub struct Defaults {
     pub bearer: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpTool {
     pub name: String,
@@ -42,7 +45,7 @@ pub struct McpTool {
     pub input_schema: Value,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectResult {
     pub server_info: Value,
@@ -50,7 +53,7 @@ pub struct ConnectResult {
     pub initialize: Value,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CallResult {
     pub rpc: Value,
@@ -68,7 +71,24 @@ fn get_defaults() -> Defaults {
 }
 
 #[tauri::command]
-async fn mcp_connect(url: String, bearer: Option<String>) -> Result<ConnectResult, String> {
+async fn mcp_connect(
+    app: tauri::AppHandle,
+    url: String,
+    bearer: Option<String>,
+) -> Result<ConnectResult, String> {
+    let store = app.state::<control_api::ControlStore>();
+    let url = if url.trim().is_empty() {
+        control_api::stored_url(&store)
+    } else {
+        url
+    };
+    let bearer = nonempty(bearer).or_else(|| control_api::stored_bearer(&store));
+    let result = connect_mcp(url.clone(), bearer.clone()).await?;
+    control_api::remember_gui_connect(&store, url, bearer, &result);
+    Ok(result)
+}
+
+pub(crate) async fn connect_mcp(url: String, bearer: Option<String>) -> Result<ConnectResult, String> {
     let client = http_client(DEFAULT_HTTP_TIMEOUT_SECS)?;
     let init = rpc_post(
         &client,
@@ -124,6 +144,41 @@ async fn mcp_connect(url: String, bearer: Option<String>) -> Result<ConnectResul
 
 #[tauri::command]
 async fn mcp_call(
+    app: tauri::AppHandle,
+    url: String,
+    bearer: Option<String>,
+    name: String,
+    arguments: Value,
+    timeout_secs: Option<u64>,
+) -> Result<CallResult, String> {
+    let store = app.state::<control_api::ControlStore>();
+    let url = if url.trim().is_empty() {
+        control_api::stored_url(&store)
+    } else {
+        url
+    };
+    let bearer = nonempty(bearer).or_else(|| control_api::stored_bearer(&store));
+    match invoke_mcp_tool(
+        url,
+        bearer,
+        name.clone(),
+        arguments.clone(),
+        timeout_secs,
+    )
+    .await
+    {
+        Ok(result) => {
+            control_api::remember_gui_call(&store, &name, arguments, &result);
+            Ok(result)
+        }
+        Err(err) => {
+            control_api::remember_gui_error(&store, &name, arguments, &err);
+            Err(err)
+        }
+    }
+}
+
+pub(crate) async fn invoke_mcp_tool(
     url: String,
     bearer: Option<String>,
     name: String,
@@ -157,6 +212,17 @@ async fn mcp_call(
         payload,
         is_error,
         elapsed_ms,
+    })
+}
+
+fn nonempty(value: Option<String>) -> Option<String> {
+    value.and_then(|v| {
+        let trimmed = v.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
     })
 }
 
@@ -321,13 +387,20 @@ fn save_session_export(json: String, stamped_json: Option<String>, stamp_name: O
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .manage(control_api::ControlStore::new())
         .invoke_handler(tauri::generate_handler![
             copy_text,
             get_defaults,
             mcp_connect,
             mcp_call,
-            save_session_export
+            save_session_export,
+            control_api::get_control_info,
+            control_api::clear_control_history
         ])
+        .setup(|app| {
+            control_api::start(app.handle().clone());
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

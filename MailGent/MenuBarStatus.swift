@@ -6,6 +6,9 @@ struct MenuBarStatus: View {
     @Bindable var session: CompanionSession
     @ObservedObject private var askQueue = AskQueueIndicator.shared
     @State private var needsActionExpanded = false
+    @State private var confirmingAllowAll = false
+    @State private var bulkHint: AccessRequestBulkHint?
+    @State private var menuSurfaceColor = Color(nsColor: .windowBackgroundColor)
 
     private var accessRequestMenu: AccessRequestMenu {
         AccessRequestMenu.project(askQueue.pending)
@@ -119,12 +122,23 @@ struct MenuBarStatus: View {
         .padding(.vertical, 6)
         .padding(.horizontal, 4)
         .frame(width: 320)
+        .environment(\.menuSurfaceColor, menuSurfaceColor)
+        .background(alignment: .topLeading) {
+            MenuSurfaceColorSampler(color: $menuSurfaceColor)
+                .frame(width: 1, height: 1)
+                .accessibilityHidden(true)
+        }
         .onAppear {
             session.refreshAccess()
             DetachedWindowHost.shared.noteStatusMenuOpened()
         }
         .onDisappear {
+            confirmingAllowAll = false
+            bulkHint = nil
             DetachedWindowHost.shared.noteStatusMenuClosed()
+        }
+        .onChange(of: accessRequestMenu.liveAskCount) { _, _ in
+            confirmingAllowAll = false
         }
     }
 
@@ -136,9 +150,32 @@ struct MenuBarStatus: View {
                 HStack(spacing: 8) {
                     Text("Needs your action")
                     Spacer(minLength: 8)
-                    Text("\(accessRequestMenu.count)")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                    if !needsActionExpanded,
+                       accessRequestMenu.expiredCount > 0 || accessRequestMenu.liveAskCount > 0
+                    {
+                        HStack(spacing: 4) {
+                            if accessRequestMenu.expiredCount > 0 {
+                                AccessRequestCountChip(
+                                    count: accessRequestMenu.expiredCount,
+                                    fill: AccessRequestPalette.closeInk
+                                )
+                            }
+                            if accessRequestMenu.liveAskCount > 0 {
+                                AccessRequestCountChip(
+                                    count: accessRequestMenu.liveAskCount,
+                                    fill: AccessRequestPalette.blockInk
+                                )
+                                AccessRequestCountChip(
+                                    count: accessRequestMenu.liveAskCount,
+                                    fill: AccessRequestPalette.allowInk
+                                )
+                            }
+                        }
+                    } else {
+                        Text("\(accessRequestMenu.count)")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
                     Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(Color(red: 110 / 255, green: 110 / 255, blue: 115 / 255))
@@ -151,14 +188,38 @@ struct MenuBarStatus: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Needs your action")
-            .accessibilityValue(accessRequestMenu.accessibilityPhrase ?? "")
+            .accessibilityValue(collapsedHeaderAccessibilityValue)
 
             if needsActionExpanded {
+                AccessRequestBulkBar(
+                    expiredCount: accessRequestMenu.expiredCount,
+                    liveAskCount: accessRequestMenu.liveAskCount,
+                    confirmingAllowAll: $confirmingAllowAll,
+                    bulkHint: $bulkHint,
+                    expiredIDs: accessRequestMenu.expiredAskIDs,
+                    liveAskIDs: accessRequestMenu.liveAskIDs
+                )
                 ForEach(accessRequestMenu.rows, id: \.id) { row in
-                    AccessRequestMenuRow(row: row)
+                    AccessRequestMenuRow(row: row, bulkHint: bulkHint)
                 }
             }
         }
+    }
+
+    private var collapsedHeaderAccessibilityValue: String {
+        var parts: [String] = []
+        if let phrase = accessRequestMenu.accessibilityPhrase {
+            parts.append(phrase)
+        }
+        if !needsActionExpanded {
+            if accessRequestMenu.expiredCount > 0 {
+                parts.append("\(accessRequestMenu.expiredCount) expired")
+            }
+            if accessRequestMenu.liveAskCount > 0 {
+                parts.append("\(accessRequestMenu.liveAskCount) waiting")
+            }
+        }
+        return parts.joined(separator: ", ")
     }
 
     private func statusRow<Content: View>(_ title: String, @ViewBuilder value: () -> Content) -> some View {
@@ -285,17 +346,254 @@ struct MenuBarStatus: View {
     }
 }
 
+private enum AccessRequestBulkHint {
+    case close
+    case block
+    case allow
+}
+
+private enum AccessRequestPalette {
+    static let markGrey = Color(red: 142 / 255, green: 142 / 255, blue: 147 / 255)
+    static let blockFill = Color(red: 248 / 255, green: 208 / 255, blue: 208 / 255)
+    static let blockInk = Color(red: 196 / 255, green: 18 / 255, blue: 18 / 255)
+    static let allowFill = Color(red: 223 / 255, green: 244 / 255, blue: 228 / 255)
+    static let allowInk = Color(red: 22 / 255, green: 106 / 255, blue: 45 / 255)
+    static let closeFill = Color(red: 232 / 255, green: 232 / 255, blue: 237 / 255)
+    static let closeInk = Color(red: 60 / 255, green: 60 / 255, blue: 67 / 255)
+}
+
+private struct MenuSurfaceColorKey: EnvironmentKey {
+    static let defaultValue = Color(nsColor: .windowBackgroundColor)
+}
+
+private extension EnvironmentValues {
+    var menuSurfaceColor: Color {
+        get { self[MenuSurfaceColorKey.self] }
+        set { self[MenuSurfaceColorKey.self] = newValue }
+    }
+}
+
+private struct MenuSurfaceColorSampler: NSViewRepresentable {
+    @Binding var color: Color
+
+    func makeNSView(context: Context) -> MenuSurfaceColorSamplerView {
+        let view = MenuSurfaceColorSamplerView()
+        view.onColor = { color = Color(nsColor: $0) }
+        return view
+    }
+
+    func updateNSView(_ nsView: MenuSurfaceColorSamplerView, context: Context) {
+        nsView.onColor = { color = Color(nsColor: $0) }
+        nsView.sample()
+    }
+}
+
+private final class MenuSurfaceColorSamplerView: NSView {
+    var onColor: ((NSColor) -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        sample()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        sample()
+    }
+
+    func sample() {
+        DispatchQueue.main.async { [weak self] in
+            self?.sampleNow()
+        }
+    }
+
+    private func sampleNow() {
+        guard let window, let content = window.contentView else { return }
+        let point = CGPoint(x: 12, y: 12)
+        let rect = CGRect(origin: point, size: CGSize(width: 1, height: 1))
+        guard content.bounds.contains(point),
+              let rep = content.bitmapImageRepForCachingDisplay(in: rect)
+        else { return }
+        content.cacheDisplay(in: rect, to: rep)
+        guard let sampled = rep.colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB),
+              sampled.alphaComponent > 0.2
+        else { return }
+        onColor?(sampled)
+    }
+}
+
+private struct AccessRequestCountChip: View {
+    let count: Int
+    let fill: Color
+    @Environment(\.menuSurfaceColor) private var menuSurfaceColor
+
+    var body: some View {
+        Text("\(count)")
+            .font(.system(size: 10, weight: .bold))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .padding(.horizontal, 4)
+            .frame(minWidth: 16, minHeight: 16)
+            .background(Capsule().fill(fill))
+            .overlay(Capsule().stroke(menuSurfaceColor, lineWidth: 1.5))
+            .accessibilityHidden(true)
+    }
+}
+
+private struct AccessRequestBulkBar: View {
+    let expiredCount: Int
+    let liveAskCount: Int
+    @Binding var confirmingAllowAll: Bool
+    @Binding var bulkHint: AccessRequestBulkHint?
+    let expiredIDs: [String]
+    let liveAskIDs: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if expiredCount > 0 || liveAskCount > 0 {
+                HStack(spacing: 4) {
+                    if expiredCount > 0 {
+                        compactButton(
+                            title: "Close expired",
+                            count: expiredCount,
+                            fill: AccessRequestPalette.closeFill,
+                            ink: AccessRequestPalette.closeInk,
+                            chip: AccessRequestPalette.closeInk,
+                            hint: .close
+                        ) {
+                            let ids = expiredIDs
+                            DispatchQueue.main.async {
+                                DetachedWindowHost.shared.closeExpiredAsks(ids: ids)
+                            }
+                        }
+                    }
+                    if liveAskCount > 0 {
+                        compactButton(
+                            title: "Block all",
+                            count: liveAskCount,
+                            fill: AccessRequestPalette.blockFill,
+                            ink: AccessRequestPalette.blockInk,
+                            chip: AccessRequestPalette.blockInk,
+                            hint: .block
+                        ) {
+                            let ids = liveAskIDs
+                            DispatchQueue.main.async {
+                                DetachedWindowHost.shared.decidePendingAsks(ids: ids, decision: .block)
+                            }
+                        }
+                        compactButton(
+                            title: "Allow all",
+                            count: liveAskCount,
+                            fill: AccessRequestPalette.allowFill,
+                            ink: AccessRequestPalette.allowInk,
+                            chip: AccessRequestPalette.allowInk,
+                            hint: .allow
+                        ) {
+                            confirmingAllowAll = true
+                        }
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
+            }
+            if confirmingAllowAll, liveAskCount > 0 {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Allow all \(liveAskCount) pending Asks?")
+                        .font(.system(size: 12))
+                    Text("Each agent gets its requested access. Remember follows Settings, same as a single-row Allow.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
+                        Spacer(minLength: 0)
+                        confirmChip("Cancel", fill: AccessRequestPalette.closeFill, ink: AccessRequestPalette.closeInk) {
+                            confirmingAllowAll = false
+                        }
+                        confirmChip("Allow all", fill: AccessRequestPalette.allowFill, ink: AccessRequestPalette.allowInk) {
+                            let ids = liveAskIDs
+                            confirmingAllowAll = false
+                            DispatchQueue.main.async {
+                                DetachedWindowHost.shared.decidePendingAsks(ids: ids, decision: .allow)
+                            }
+                        }
+                    }
+                }
+                .padding(8)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.white)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(Color.black.opacity(0.12), lineWidth: 1)
+                )
+                .padding(.horizontal, 4)
+                .padding(.bottom, 4)
+            }
+        }
+    }
+
+    private func compactButton(
+        title: String,
+        count: Int,
+        fill: Color,
+        ink: Color,
+        chip: Color,
+        hint: AccessRequestBulkHint,
+        action: @escaping () -> Void
+    ) -> some View {
+        let hovering = bulkHint == hint
+        return Button(action: action) {
+            Text(title)
+                .font(.system(size: 11))
+                .foregroundStyle(hovering ? Color.white : ink)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 10)
+                .padding(.top, 8)
+                .padding(.bottom, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(hovering ? chip : fill)
+                )
+                .overlay(alignment: .topTrailing) {
+                    AccessRequestCountChip(count: count, fill: chip)
+                        .offset(x: 3, y: -5)
+                }
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            bulkHint = hovering ? hint : (bulkHint == hint ? nil : bulkHint)
+        }
+        .accessibilityLabel("\(title), \(count) item\(count == 1 ? "" : "s")")
+    }
+
+    private func confirmChip(
+        _ title: String,
+        fill: Color,
+        ink: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11))
+                .foregroundStyle(ink)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(fill))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            if title == "Allow all" {
+                bulkHint = hovering ? .allow : (bulkHint == .allow ? nil : bulkHint)
+            }
+        }
+    }
+}
+
 private struct AccessRequestMenuRow: View {
     let row: AccessRequestMenu.Row
+    var bulkHint: AccessRequestBulkHint? = nil
     @State private var hovering = false
-
-    private static let markGrey = Color(red: 142 / 255, green: 142 / 255, blue: 147 / 255)
-    private static let blockFill = Color(red: 248 / 255, green: 208 / 255, blue: 208 / 255)
-    private static let blockInk = Color(red: 196 / 255, green: 18 / 255, blue: 18 / 255)
-    private static let allowFill = Color(red: 223 / 255, green: 244 / 255, blue: 228 / 255)
-    private static let allowInk = Color(red: 22 / 255, green: 106 / 255, blue: 45 / 255)
-    private static let closeFill = Color(red: 232 / 255, green: 232 / 255, blue: 237 / 255)
-    private static let closeInk = Color(red: 60 / 255, green: 60 / 255, blue: 67 / 255)
 
     var body: some View {
         HStack(spacing: 4) {
@@ -306,7 +604,7 @@ private struct AccessRequestMenuRow: View {
                 }
             } label: {
                 HStack(spacing: 7) {
-                    AccessRequestMark(selected: row.isSelected, grey: Self.markGrey)
+                    AccessRequestMark(selected: row.isSelected, grey: AccessRequestPalette.markGrey)
                     Text(row.label)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -326,20 +624,41 @@ private struct AccessRequestMenuRow: View {
             .accessibilityAddTraits(row.isSelected ? .isSelected : [])
 
             if row.isExpired {
-                quickButton("Close", fill: Self.closeFill, ink: Self.closeInk) {
+                quickButton(
+                    "Close",
+                    fill: AccessRequestPalette.closeFill,
+                    ink: AccessRequestPalette.closeInk,
+                    reversed: AccessRequestPalette.closeInk,
+                    hinted: bulkHint == .close,
+                    dimmed: bulkHint != nil && bulkHint != .close
+                ) {
                     let id = row.id
                     DispatchQueue.main.async {
                         DetachedWindowHost.shared.closeExpiredAsk(id: id)
                     }
                 }
             } else if row.kind == .ask {
-                quickButton("Block", fill: Self.blockFill, ink: Self.blockInk) {
+                quickButton(
+                    "Block",
+                    fill: AccessRequestPalette.blockFill,
+                    ink: AccessRequestPalette.blockInk,
+                    reversed: AccessRequestPalette.blockInk,
+                    hinted: bulkHint == .block,
+                    dimmed: bulkHint != nil && bulkHint != .block
+                ) {
                     let id = row.id
                     DispatchQueue.main.async {
                         DetachedWindowHost.shared.decidePendingAsk(id: id, decision: .block)
                     }
                 }
-                quickButton("Allow", fill: Self.allowFill, ink: Self.allowInk) {
+                quickButton(
+                    "Allow",
+                    fill: AccessRequestPalette.allowFill,
+                    ink: AccessRequestPalette.allowInk,
+                    reversed: AccessRequestPalette.allowInk,
+                    hinted: bulkHint == .allow,
+                    dimmed: bulkHint != nil && bulkHint != .allow
+                ) {
                     let id = row.id
                     DispatchQueue.main.async {
                         DetachedWindowHost.shared.decidePendingAsk(id: id, decision: .allow)
@@ -355,17 +674,49 @@ private struct AccessRequestMenuRow: View {
         _ title: String,
         fill: Color,
         ink: Color,
+        reversed: Color,
+        hinted: Bool,
+        dimmed: Bool,
         action: @escaping () -> Void
     ) -> some View {
+        AccessRequestQuickButton(
+            title: title,
+            fill: fill,
+            ink: ink,
+            reversed: reversed,
+            hinted: hinted,
+            dimmed: dimmed,
+            action: action
+        )
+    }
+}
+
+private struct AccessRequestQuickButton: View {
+    let title: String
+    let fill: Color
+    let ink: Color
+    let reversed: Color
+    let hinted: Bool
+    let dimmed: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let reversedNow = hinted || hovering
         Button(action: action) {
             Text(title)
                 .font(.system(size: 11))
-                .foregroundStyle(ink)
+                .foregroundStyle(reversedNow ? Color.white : ink)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
-                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(fill))
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(reversedNow ? reversed : fill)
+                )
         }
         .buttonStyle(.plain)
+        .opacity(dimmed && !hovering ? 0.35 : 1)
+        .onHover { hovering = $0 }
     }
 }
 

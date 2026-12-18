@@ -178,6 +178,30 @@ import Testing
         #expect(!registry.resolve(id: id, decision: .cancel))
     }
 
+    @Test func resolveQueueFullWakesAwaiterAndSurvivesLateAwait() async {
+        let registry = PendingProposalRegistry(hardTimeoutSeconds: 3_600)
+        let proposal = makeProposal()
+        guard case let .created(id, _, _) = registry.submit(agentID: "agent-1", proposal: proposal) else {
+            Issue.record("expected created")
+            return
+        }
+        let oldest = Date(timeIntervalSince1970: 4_600)
+        async let wait = registry.awaitDecision(id: id, softTimeout: 60)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        #expect(
+            registry.resolve(
+                id: id,
+                decision: .queueFull(retryAfterSeconds: 120, oldestExpiresAt: oldest)
+            )
+        )
+        let result = await wait
+        #expect(result == .decided(.queueFull(retryAfterSeconds: 120, oldestExpiresAt: oldest)))
+        #expect(
+            await registry.awaitDecision(id: id, softTimeout: 1)
+                == .decided(.queueFull(retryAfterSeconds: 120, oldestExpiresAt: oldest))
+        )
+    }
+
     @Test func hardClockExpiresWithoutDeliverDecision() async {
         let clock = FakeClock(Date(timeIntervalSince1970: 1_000))
         let registry = PendingProposalRegistry(hardTimeoutSeconds: 300, now: clock.now)

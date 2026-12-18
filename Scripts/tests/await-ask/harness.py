@@ -25,6 +25,20 @@ DEFAULT_SOFT = 25
 CLIENT_SOCKET_BUDGET = 30
 
 
+def _queue_full_payload(ask_id: str, entry: dict) -> dict:
+    oldest = entry.get("oldestExpiresAt", entry["expiresAt"])
+    return {
+        "outcome": "queue_full",
+        "askId": ask_id,
+        "retryAfterSeconds": int(entry.get("retryAfterSeconds", 1)),
+        "oldestExpiresAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(oldest)),
+        "message": (
+            "MailGent already has 50 requests waiting for the user. "
+            "Wait and retry — do not treat this as blocked."
+        ),
+    }
+
+
 def tool_text_payload(rpc: dict) -> dict:
     """Decode MCP tools/call result content[0].text JSON."""
     result = rpc.get("result") or {}
@@ -180,6 +194,8 @@ class ScriptedAskMailGent:
                 return {"outcome": "superseded", "askId": ask_id}
             if entry["terminal"] == "dismissed":
                 return {"outcome": "dismissed", "askId": ask_id}
+            if entry["terminal"] == "queue_full":
+                return _queue_full_payload(ask_id, entry)
             remaining = max(0.0, entry["expiresAt"] - time.time())
             wait = min(soft, remaining) if remaining else soft
             if self.allow_delay > 0:
@@ -222,6 +238,8 @@ class ScriptedAskMailGent:
                 return {"outcome": "expired", "askId": ask_id}
             if terminal == "dismissed":
                 return {"outcome": "dismissed", "askId": ask_id}
+            if terminal == "queue_full":
+                return _queue_full_payload(ask_id, entry)
             return {"outcome": "superseded", "askId": ask_id}
 
     def resolve(self, ask_id: str, decision: str) -> bool:
@@ -230,6 +248,9 @@ class ScriptedAskMailGent:
             if entry is None or entry["terminal"] is not None:
                 return False
             entry["terminal"] = decision
+            if decision == "queue_full":
+                entry["retryAfterSeconds"] = 120
+                entry["oldestExpiresAt"] = entry["expiresAt"]
             if decision != "allow":
                 self._fp_index.pop(entry["fingerprint"], None)
             return True

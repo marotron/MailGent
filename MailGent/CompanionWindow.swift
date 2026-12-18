@@ -230,6 +230,35 @@ final class DetachedWindowHost: NSObject, NSWindowDelegate {
         finishAsk(id: id, finish: .dismissed)
     }
 
+    /// Snapshot bulk Close — expired Asks only. Later registrations are left alone.
+    func closeExpiredAsks(ids: [String]) {
+        for id in ids {
+            closeExpiredAsk(id: id)
+        }
+    }
+
+    /// Snapshot bulk Allow / Block — live Asks only. Later registrations are left alone.
+    func decidePendingAsks(ids: [String], decision: ConditionalAccessDecision) {
+        for id in ids {
+            decidePendingAsk(id: id, decision: decision)
+        }
+    }
+
+    /// Evict oldest expired Asks until under the cap. Nil when a slot is free.
+    /// Returns queue-full finish when all 50 remaining rows are live.
+    private func queueFullIfNeeded() -> (retryAfterSeconds: Int, oldestExpiresAt: Date)? {
+        let pending = AskQueueIndicator.shared.pending
+        guard let evictionIDs = pending.evictionIDsToAdmit() else {
+            return pending.queueFullRetry(
+                fallbackSeconds: TimeInterval(MailGentPreferences.proposeSendHardTimeoutSeconds)
+            )
+        }
+        for id in evictionIDs {
+            closeExpiredAsk(id: id)
+        }
+        return nil
+    }
+
     /// True when an Ask dialog for this registry askId is already on screen.
     func hasOpenAsk(id: String) -> Bool {
         asks[id] != nil
@@ -346,7 +375,13 @@ final class DetachedWindowHost: NSObject, NSWindowDelegate {
         edit: SendProposalEditLaunch? = nil,
         onInterim: ((SendProposalDecision, ProposalAgentPayload) -> Void)? = nil
     ) async -> SendProposalDecision {
-        await withCheckedContinuation { continuation in
+        if let full = queueFullIfNeeded() {
+            return .queueFull(
+                retryAfterSeconds: full.retryAfterSeconds,
+                oldestExpiresAt: full.oldestExpiresAt
+            )
+        }
+        return await withCheckedContinuation { continuation in
             let model = SendProposalConfirmModel(proposal: proposal)
             let editModel: SendProposalEditModel?
             let root: AnyView
@@ -440,7 +475,8 @@ final class DetachedWindowHost: NSObject, NSWindowDelegate {
                 id: proposal.id,
                 agent: proposal.agentName,
                 subject: proposal.subject,
-                kind: .proposeSend
+                kind: .proposeSend,
+                expiresAt: expiresAt
             )
             // Same raise path as Companion / Settings / Ask: orderFrontRegardless + delayed
             // re-pokes so Cursor (or another front app) does not leave the confirm buried.
@@ -464,11 +500,18 @@ final class DetachedWindowHost: NSObject, NSWindowDelegate {
         ruleSupport: ConditionalAccessAskRuleSupport?,
         expiresAt: Date
     ) async -> ConditionalAccessPromptFinish {
-        await withCheckedContinuation { continuation in
+        if let full = queueFullIfNeeded() {
+            return .queueFull(
+                retryAfterSeconds: full.retryAfterSeconds,
+                oldestExpiresAt: full.oldestExpiresAt
+            )
+        }
+        return await withCheckedContinuation { continuation in
             AskQueueIndicator.shared.register(
                 id: request.id,
                 agent: request.agentName,
-                subject: request.context.envelope.subject
+                subject: request.context.envelope.subject,
+                expiresAt: expiresAt
             )
             let index = max(0, AskQueueIndicator.shared.pending.count - 1)
             let expiry = ConditionalAskExpiryModel(deadline: expiresAt)
@@ -747,7 +790,7 @@ final class DetachedWindowHost: NSObject, NSWindowDelegate {
             removed = AskQueueIndicator.shared.resolve(id: id, with: .allow) != nil
         case .block:
             removed = AskQueueIndicator.shared.resolve(id: id, with: .block) != nil
-        case .recheck, .dismissed:
+        case .recheck, .dismissed, .queueFull:
             removed = AskQueueIndicator.shared.remove(id: id)
         }
         guard removed else { return }

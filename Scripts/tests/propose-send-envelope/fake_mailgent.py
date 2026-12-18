@@ -241,6 +241,17 @@ def self_check() -> int:
                 return _fail("invalid synthetic attachment accepted", rejected)
         report["cases"].append({"name": "empty_and_invalid_attachments", "ok": True})
 
+        queued = _propose(url, "test", to="queue@example.com", subject="Queue", body="full")
+        queued_id = queued.get("proposalId")
+        if not queued_id or not script.resolve(queued_id, "queue_full"):
+            return _fail("queue_full resolve failed", queued)
+        queued_await = _await(url, "test", queued_id)
+        if queued_await.get("outcome") != "queue_full":
+            return _fail("expected queue_full outcome", queued_await)
+        if "retryAfterSeconds" not in queued_await or "Wait and retry" not in str(queued_await.get("message", "")):
+            return _fail("queue_full missing retry guidance", queued_await)
+        report["cases"].append({"name": "queue_full", "ok": True})
+
         report["ok"] = True
         print(json.dumps(report, indent=2))
         with open(REPORT, "w", encoding="utf-8") as handle:

@@ -130,7 +130,14 @@ button.primary {
 
 .connection-info {
   min-width: 11rem;
-  max-width: 18rem;
+  max-width: 22rem;
+}
+
+#control-url {
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .conn-status {

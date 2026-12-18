@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { idChip, idPrefix, identiconNode, looksLikeIdKey } from "./identicon";
 import mailGentVersionSource from "../../../MailStore/Sources/MailGentVersion.swift?raw";
 
@@ -26,6 +27,12 @@ interface CallResult {
 interface Defaults {
   url: string;
   bearer: string;
+}
+
+interface ControlInfo {
+  controlUrl: string;
+  listening: boolean;
+  connected: boolean;
 }
 
 interface HistoryEntry {
@@ -108,6 +115,7 @@ const el = {
   bearer: () => document.querySelector("#bearer") as HTMLInputElement,
   connect: () => document.querySelector("#connect") as HTMLButtonElement,
   connStatus: () => document.querySelector("#conn-status") as HTMLElement,
+  controlUrl: () => document.querySelector("#control-url") as HTMLElement,
   toolFilter: () => document.querySelector("#tool-filter") as HTMLInputElement,
   toolList: () => document.querySelector("#tool-list") as HTMLUListElement,
   selectedTool: () => document.querySelector("#selected-tool") as HTMLElement,
@@ -844,6 +852,49 @@ function clearHistory() {
   el.response().textContent = "History cleared.";
   el.callMeta().textContent = "";
   schedulePersist();
+  void invoke("clear_control_history");
+}
+
+function applyConnectResult(result: ConnectResult, url?: string) {
+  if (url) el.url().value = url;
+  tools = (result.tools || []).map((t) => ({
+    name: t.name,
+    description: t.description || "",
+    inputSchema: t.inputSchema ?? { type: "object" },
+  }));
+  tools.sort((a, b) => a.name.localeCompare(b.name));
+  const info = result.serverInfo as { name?: string; version?: string } | null;
+  const label = info?.name
+    ? `${info.name}${info.version ? ` ${info.version}` : ""} · ${tools.length} tools`
+    : `Connected · ${tools.length} tools`;
+  setConnected(true, label);
+  if (!selectedTool && tools.length) {
+    selectTool(tools[0].name);
+  } else {
+    renderTools();
+    rebuildSchemaForm();
+  }
+  showResponse(result.initialize, false, "initialize");
+}
+
+function applyCallResult(
+  name: string,
+  argumentsObj: Record<string, Json>,
+  result: CallResult,
+  revealTool = false,
+) {
+  rememberIds(result.payload);
+  showResponse(result.payload, result.isError, name, result.elapsedMs);
+  if (revealTool) selectTool(name, argumentsObj);
+  pushHistory({
+    tool: name,
+    arguments: argumentsObj,
+    ok: !result.isError,
+    preview: truncate(pretty(result.payload)),
+    elapsedMs: result.elapsedMs,
+    payload: result.payload,
+    rpc: result.rpc,
+  });
 }
 
 function renderHistory(activeId?: number) {
@@ -933,24 +984,7 @@ async function connect() {
   setInFlight(true, "Connecting…");
   try {
     const result = await invoke<ConnectResult>("mcp_connect", { url, bearer });
-    tools = (result.tools || []).map((t) => ({
-      name: t.name,
-      description: t.description || "",
-      inputSchema: t.inputSchema ?? { type: "object" },
-    }));
-    tools.sort((a, b) => a.name.localeCompare(b.name));
-    const info = result.serverInfo as { name?: string; version?: string } | null;
-    const label = info?.name
-      ? `${info.name}${info.version ? ` ${info.version}` : ""} · ${tools.length} tools`
-      : `Connected · ${tools.length} tools`;
-    setConnected(true, label);
-    if (!selectedTool && tools.length) {
-      selectTool(tools[0].name);
-    } else {
-      renderTools();
-      rebuildSchemaForm();
-    }
-    showResponse(result.initialize, false, "initialize");
+    applyConnectResult(result);
   } catch (err) {
     setConnected(false, String(err));
     showResponse({ error: String(err) }, true);
@@ -979,17 +1013,7 @@ async function callTool(name: string, argumentsObj: Record<string, Json>) {
       arguments: argumentsObj,
       timeoutSecs,
     });
-    rememberIds(result.payload);
-    showResponse(result.payload, result.isError, name, result.elapsedMs);
-    pushHistory({
-      tool: name,
-      arguments: argumentsObj,
-      ok: !result.isError,
-      preview: truncate(pretty(result.payload)),
-      elapsedMs: result.elapsedMs,
-      payload: result.payload,
-      rpc: result.rpc,
-    });
+    applyCallResult(name, argumentsObj, result);
   } catch (err) {
     const payload = { error: String(err) };
     showResponse(payload, true, name, Math.round(performance.now() - started));
@@ -1075,6 +1099,58 @@ window.addEventListener("DOMContentLoaded", async () => {
     el.bearer().value = defaults.bearer;
   } catch {
     el.url().value = "http://127.0.0.1:8788/mcp";
+  }
+
+  try {
+    const control = await invoke<ControlInfo>("get_control_info");
+    el.controlUrl().textContent = control.listening
+      ? `Agent API: ${control.controlUrl}`
+      : "Agent API: not listening";
+  } catch {
+    el.controlUrl().textContent = "Agent API: unavailable";
+  }
+
+  if ("__TAURI_INTERNALS__" in window) {
+    await listen<{ busy: boolean; label: string }>("control-busy", (event) => {
+      setInFlight(event.payload.busy, event.payload.label);
+    });
+    await listen<{ url: string; result: ConnectResult }>("control-connect", (event) => {
+      applyConnectResult(event.payload.result, event.payload.url);
+    });
+    await listen<{ error: string }>("control-connect-error", (event) => {
+      setConnected(false, event.payload.error);
+      showResponse({ error: event.payload.error }, true);
+    });
+    await listen<{
+      name: string;
+      arguments: Record<string, Json>;
+      result?: CallResult;
+      error?: string;
+    }>("control-call", (event) => {
+      const { name, arguments: args, result, error } = event.payload;
+      if (result) {
+        applyCallResult(name, args || {}, result, true);
+        return;
+      }
+      const payload = { error: error || "call failed" };
+      showResponse(payload, true, name);
+      pushHistory({
+        tool: name,
+        arguments: args || {},
+        ok: false,
+        preview: truncate(String(payload.error)),
+        elapsedMs: 0,
+        payload,
+        rpc: null,
+      });
+    });
+    await listen("control-clear", () => {
+      history = [];
+      historyId = 0;
+      selectedHistory.clear();
+      renderHistory();
+      schedulePersist();
+    });
   }
 
   el.connect().addEventListener("click", () => void connect());

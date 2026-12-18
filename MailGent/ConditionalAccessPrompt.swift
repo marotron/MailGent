@@ -64,6 +64,7 @@ public final class ConditionalAccessPromptCoordinator: ObservableObject {
         case .block: label = "block"
         case .recheck: label = "recheck"
         case .dismissed: label = "dismissed"
+        case .queueFull: label = "queue_full"
         }
         MailGentLog.trace(
             "conditional access \(label) agent=\(context.agentName) fields=\(fieldsText)"
